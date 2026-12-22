@@ -194,3 +194,11 @@ ul.simple-list{list-style:none;padding:0}
 /* Email settings: test-send row */
 .inline-form{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 .inline-form input{flex:1 1 16rem;margin:0}
+
+/* Catalogue import */
+.tag-queued,.tag-processing{background:#e0e7ff;color:#3730a3}
+.tag-cancelled{background:#f1f5f9;color:#475569}
+.catalog-status{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+.catalog-status p{margin:0}
+.catalog-options{border:1px solid var(--border);border-radius:8px;padding:.8rem 1rem;margin:0 0 1rem}
+.catalog-options .check{margin:.2rem 0}
