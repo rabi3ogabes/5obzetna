@@ -25,6 +25,7 @@
             ['admin.subscribers.index', 'Subscribers', '👥'],
             ['admin.campaigns.index', 'Send updates', '📣'],
             ['admin.ai.edit', 'AI content', '✨'],
+            ['admin.email.edit', 'Email', '📧'],
             ['admin.settings.edit', 'Settings', '⚙'],
         ])
         @foreach($nav as [$route, $label, $icon])

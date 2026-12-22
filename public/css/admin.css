@@ -190,3 +190,7 @@ ul.simple-list{list-style:none;padding:0}
 @keyframes ai-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.ai-status.is-working::before{animation:none}}
 
+
+/* Email settings: test-send row */
+.inline-form{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+.inline-form input{flex:1 1 16rem;margin:0}
