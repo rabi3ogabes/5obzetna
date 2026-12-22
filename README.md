@@ -117,6 +117,14 @@ The scheduler runs the nightly SEO scan, prunes visits older than 400 days and o
 
 Outside `APP_ENV=production` the site sends `Disallow: /` in `robots.txt` so staging copies are never indexed.
 
+### Email (SMTP)
+
+Open **Admin → Email**, fill in the mail server, tick **Use these settings**, save, then press
+**Send test email**. These settings override the `MAIL_*` lines in `.env`; the password is stored
+encrypted with `APP_KEY` and never shown again. For BillionMail on the Athar Design server use
+`mail.atharqatar.net`, SSL/TLS, port 465, and the mailbox's full address and password.
+Contact-form notifications go to the **Contact email** set in Admin → Settings.
+
 ### AI content (optional)
 
 Open **Admin → AI content** and paste your keys; they are stored encrypted with `APP_KEY` and

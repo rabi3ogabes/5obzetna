@@ -16,6 +16,8 @@ strings in `lang/ar.json`), English admin (`AdminLocale` middleware). See README
   Read keys only with `AiSettings::secret()`: they are encrypted `secret_*` settings and must never reach a view or the cache.
   Generated images are drafts (`ImageDrafts`) until a form save claims them via `HandlesImages::storeImage()`.
   Tests must fake every AI call (Guzzle `MockHandler` for the SDK, `Http::fake()` for the rest).
+- SMTP settings saved in Admin → Email (`App\Support\MailSettings`) override `.env` when the mail manager resolves;
+  the password is the encrypted `secret_mail_password` setting, read only through `MailSettings::password()`.
 - New public strings: add the Arabic translation to `lang/ar.json`.
 
 ## Commands

@@ -86,6 +86,9 @@ Route::prefix(config('site.admin_path'))->name('admin.')->middleware(AdminLocale
         Route::post('/ai/text', [Admin\AiController::class, 'text'])->middleware('throttle:ai')->name('ai.text');
         Route::post('/ai/image', [Admin\AiController::class, 'image'])->middleware('throttle:ai')->name('ai.image');
 
+        Route::get('/email', [Admin\EmailSettingsController::class, 'edit'])->name('email.edit');
+        Route::put('/email', [Admin\EmailSettingsController::class, 'update'])->name('email.update');
+        Route::post('/email/test', [Admin\EmailSettingsController::class, 'test'])->middleware('throttle:5,1')->name('email.test');
         Route::get('/settings', [Admin\SettingController::class, 'edit'])->name('settings.edit');
         Route::put('/settings', [Admin\SettingController::class, 'update'])->name('settings.update');
         Route::get('/profile', [Admin\ProfileController::class, 'edit'])->name('profile.edit');

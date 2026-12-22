@@ -6,6 +6,7 @@ use App\Models\Category;
 use App\Models\ContactMessage;
 use App\Models\Page;
 use App\Models\Setting;
+use App\Support\MailSettings;
 use App\Support\Seo;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
@@ -36,6 +37,12 @@ class AppServiceProvider extends ServiceProvider
         if ($this->app->isProduction() && str_starts_with(config('app.url'), 'https://')) {
             URL::forceScheme('https');
         }
+
+        // SMTP settings saved in Admin → Email override .env. Applied when mail is first used,
+        // so requests that send nothing never read the encrypted password.
+        $this->app->afterResolving('mail.manager', function () {
+            rescue(fn () => MailSettings::apply(), report: true);
+        });
 
         RateLimiter::for('forms', fn (Request $r) => [
             Limit::perMinute(5)->by('forms:'.$r->ip()),
