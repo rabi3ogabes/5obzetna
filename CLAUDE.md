@@ -12,6 +12,10 @@ strings in `lang/ar.json`), English admin (`AdminLocale` middleware). See README
 - Video URLs go through `App\Support\VideoSource` (whitelisted hosts only).
 - Per-request SEO data: inject `App\Support\Seo` in controllers (`set()`, `breadcrumb()`, `schema()`, `noindex()`).
 - After saving a movie/page/category, call `SeoAuditService::auditModel()` so the admin score stays fresh.
+- AI calls live in `app/Services/Ai` (Claude through the official `anthropic-ai/sdk`, images through `Http`).
+  Read keys only with `AiSettings::secret()`: they are encrypted `secret_*` settings and must never reach a view or the cache.
+  Generated images are drafts (`ImageDrafts`) until a form save claims them via `HandlesImages::storeImage()`.
+  Tests must fake every AI call (Guzzle `MockHandler` for the SDK, `Http::fake()` for the rest).
 - New public strings: add the Arabic translation to `lang/ar.json`.
 
 ## Commands

@@ -47,6 +47,102 @@
     btn.disabled = true; btn.textContent = btn.dataset.loading;
   }));
 
+  // ✨ AI assistant: Claude writes text into the form, Nano Banana / Higgsfield make images. Nothing is saved until "Save".
+  const ai = $('[data-ai]');
+  if (ai) {
+    const form = ai.closest('form');
+    const target = ai.dataset.ai;
+    const status = $('[data-ai-status]', ai);
+    const buttons = () => $$('[data-ai-write],[data-ai-image]', ai);
+    const csrf = $('meta[name="csrf-token"]')?.content || '';
+    const FIELDS = {
+      movie: ['title', 'original_title', 'type', 'year', 'duration', 'quality', 'language', 'country', 'director', 'cast', 'excerpt', 'description'],
+      page: ['title', 'content'],
+      category: ['name', 'description'],
+    };
+    const LABELS = { excerpt: 'Short summary', description: 'Description', content: 'Content', meta_title: 'Meta title', meta_description: 'Meta description', focus_keyword: 'Focus keyword' };
+
+    const say = (text, kind = '') => { status.textContent = text; status.className = 'ai-status small ' + kind; };
+    const busy = on => { buttons().forEach(b => (b.disabled = on)); ai.classList.toggle('is-busy', on); };
+    const valueOf = el => el?.tagName === 'SELECT' ? (el.value ? el.selectedOptions[0]?.text || '' : '') : (el?.value || '');
+
+    const context = () => {
+      const ctx = {};
+      FIELDS[target].forEach(n => { const v = valueOf(form.elements[n]).trim(); if (v) ctx[n] = v; });
+      const cats = $$('input[name="categories[]"]:checked', form).map(b => b.parentElement.textContent.trim());
+      if (cats.length) ctx.categories = cats.join(', ');
+      const notes = $('[data-ai-notes]', ai)?.value.trim();
+      if (notes) ctx.notes = notes;
+      return ctx;
+    };
+
+    const post = async (url, body) => {
+      const res = await fetch(url, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': csrf },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const firstError = data.errors && Object.values(data.errors)[0]?.[0];
+        throw new Error(data.message && !firstError ? data.message : firstError
+          || (res.status === 429 ? 'Too many AI requests. Wait a minute and try again.'
+          : res.status === 419 ? 'Your session expired. Reload the page.' : `Request failed (${res.status}).`));
+      }
+      return data;
+    };
+
+    const setField = (name, value) => {
+      const el = form.elements[name];
+      if (!el) return;
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true })); // refresh counters and the Google preview
+    };
+
+    $('[data-ai-write]', ai)?.addEventListener('click', async () => {
+      busy(true); say('Claude is writing… this can take up to a minute.', 'is-working');
+      try {
+        const { fields } = await post(ai.dataset.aiTextUrl, { target, context: context() });
+        const filled = Object.keys(fields).filter(k => k in LABELS && fields[k] && form.elements[k]?.value.trim());
+        if (filled.length && !confirm('Replace the text already in: ' + filled.map(k => LABELS[k]).join(', ') + '?')) {
+          say('Nothing was changed.'); return;
+        }
+        Object.entries(fields).forEach(([k, v]) => { if (k in LABELS && v) setField(k, v); });
+        const prompt = $('[data-ai-prompt]', ai);
+        if (fields.poster_prompt && prompt && !prompt.value.trim()) prompt.value = fields.poster_prompt;
+        say('Done. Review the text below, edit anything you like, then click Save.', 'is-ok');
+      } catch (e) { say(e.message, 'is-error'); } finally { busy(false); }
+    });
+
+    $$('[data-ai-image]', ai).forEach(btn => btn.addEventListener('click', async () => {
+      const kind = btn.dataset.aiImage;
+      const slot = $(`[data-ai-slot="${kind}"]`, form);
+      busy(true); say(`Generating the ${kind}… this can take up to two minutes.`, 'is-working');
+      try {
+        const data = await post(ai.dataset.aiImageUrl, {
+          kind,
+          provider: $('[data-ai-provider]', ai)?.value,
+          prompt: $('[data-ai-prompt]', ai)?.value.trim(),
+          title: form.elements.title?.value.trim(),
+          excerpt: form.elements.excerpt?.value.trim(),
+        });
+        if (slot) {
+          $('[data-ai-preview]', slot).src = data.url;
+          $('[data-ai-input]', slot).value = data.path;
+          slot.hidden = false;
+          slot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        say(`The new ${kind} is ready on the right. Click Save to use it.`, 'is-ok');
+      } catch (e) { say(e.message, 'is-error'); } finally { busy(false); }
+    }));
+
+    $$('[data-ai-discard]', form).forEach(b => b.addEventListener('click', () => {
+      const slot = b.closest('[data-ai-slot]');
+      $('[data-ai-input]', slot).value = '';
+      slot.hidden = true;
+    }));
+  }
+
   // Mobile sidebar
   $('[data-sidebar-toggle]')?.addEventListener('click', () => $('#sidebar').classList.toggle('open'));
 })();

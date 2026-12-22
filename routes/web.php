@@ -9,6 +9,7 @@ use App\Http\Controllers\PageController;
 use App\Http\Controllers\SearchController;
 use App\Http\Controllers\SitemapController;
 use App\Http\Controllers\SubscribeController;
+use App\Http\Middleware\AdminLocale;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -42,7 +43,7 @@ Route::get('/feed', [SitemapController::class, 'feed'])->name('feed');
 | Admin panel (prefix configurable with ADMIN_PATH)
 |--------------------------------------------------------------------------
 */
-Route::prefix(config('site.admin_path'))->name('admin.')->middleware(\App\Http\Middleware\AdminLocale::class)->group(function () {
+Route::prefix(config('site.admin_path'))->name('admin.')->middleware(AdminLocale::class)->group(function () {
     Route::get('/login', [Admin\AuthController::class, 'showLogin'])->name('login');
     Route::post('/login', [Admin\AuthController::class, 'login'])->middleware('throttle:login')->name('login.attempt');
 
@@ -78,6 +79,12 @@ Route::prefix(config('site.admin_path'))->name('admin.')->middleware(\App\Http\M
         Route::post('/seo/scan', [Admin\SeoController::class, 'scanAll'])->middleware('throttle:5,1')->name('seo.scan');
         Route::get('/seo/{audit}', [Admin\SeoController::class, 'show'])->name('seo.show');
         Route::post('/seo/{audit}/rescan', [Admin\SeoController::class, 'rescan'])->name('seo.rescan');
+
+        Route::get('/ai', [Admin\AiController::class, 'edit'])->name('ai.edit');
+        Route::put('/ai', [Admin\AiController::class, 'update'])->name('ai.update');
+        Route::post('/ai/test/{provider}', [Admin\AiController::class, 'test'])->whereIn('provider', ['claude', 'nano_banana'])->middleware('throttle:10,1')->name('ai.test');
+        Route::post('/ai/text', [Admin\AiController::class, 'text'])->middleware('throttle:ai')->name('ai.text');
+        Route::post('/ai/image', [Admin\AiController::class, 'image'])->middleware('throttle:ai')->name('ai.image');
 
         Route::get('/settings', [Admin\SettingController::class, 'edit'])->name('settings.edit');
         Route::put('/settings', [Admin\SettingController::class, 'update'])->name('settings.update');

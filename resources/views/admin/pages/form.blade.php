@@ -6,6 +6,8 @@
     @csrf
     @if($page->exists) @method('PUT') @endif
     <div class="form-main">
+        @include('admin.partials.ai-panel', ['target' => 'page'])
+
         <fieldset class="panel">
             <legend>Page</legend>
             <label>Title * <input name="title" value="{{ old('title', $page->title) }}" required maxlength="150" data-serp-source="title-fallback"></label>

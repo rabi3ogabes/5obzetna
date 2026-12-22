@@ -24,6 +24,7 @@
             ['admin.messages.index', 'Messages', '✉'],
             ['admin.subscribers.index', 'Subscribers', '👥'],
             ['admin.campaigns.index', 'Send updates', '📣'],
+            ['admin.ai.edit', 'AI content', '✨'],
             ['admin.settings.edit', 'Settings', '⚙'],
         ])
         @foreach($nav as [$route, $label, $icon])
@@ -49,6 +50,7 @@
 
     <div class="content">
         @if(session('success'))<div class="alert alert-success" role="status">{{ session('success') }}</div>@endif
+        @if(session('error'))<div class="alert alert-error" role="alert">{{ session('error') }}</div>@endif
         @if($errors->any())
             <div class="alert alert-error" role="alert">
                 <strong>Please fix the following:</strong>

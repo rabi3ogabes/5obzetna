@@ -35,4 +35,18 @@ return [
         ],
     ],
 
+    // AI content generation. Keys saved in Admin → AI settings take precedence over these.
+    'anthropic' => [
+        'key' => env('ANTHROPIC_API_KEY'),
+    ],
+
+    'gemini' => [
+        'key' => env('GEMINI_API_KEY'),
+    ],
+
+    'higgsfield' => [
+        'key' => env('HF_API_KEY'),
+        'secret' => env('HF_API_SECRET'),
+    ],
+
 ];

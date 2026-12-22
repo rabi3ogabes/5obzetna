@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Models\Category;
+use App\Models\ContactMessage;
 use App\Models\Page;
 use App\Models\Setting;
 use App\Support\Seo;
@@ -41,6 +42,11 @@ class AppServiceProvider extends ServiceProvider
             Limit::perDay(50)->by('forms-day:'.$r->ip()),
         ]);
         RateLimiter::for('login', fn (Request $r) => Limit::perMinute(10)->by('login:'.$r->ip()));
+        // AI calls cost money: cap them per admin.
+        RateLimiter::for('ai', fn (Request $r) => [
+            Limit::perMinute(10)->by('ai:'.$r->user()?->id),
+            Limit::perDay(300)->by('ai-day:'.$r->user()?->id),
+        ]);
 
         View::composer(['layouts.app', 'front.*'], function ($view) {
             $view->with('settings', Setting::allCached());
@@ -58,7 +64,7 @@ class AppServiceProvider extends ServiceProvider
 
         View::composer('layouts.admin', function ($view) {
             $view->with('settings', Setting::allCached());
-            $view->with('unreadMessages', \App\Models\ContactMessage::whereNull('read_at')->count());
+            $view->with('unreadMessages', ContactMessage::whereNull('read_at')->count());
         });
     }
 }

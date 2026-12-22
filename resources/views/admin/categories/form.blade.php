@@ -6,6 +6,8 @@
     @csrf
     @if($category->exists) @method('PUT') @endif
     <div class="form-main">
+        @include('admin.partials.ai-panel', ['target' => 'category'])
+
         <fieldset class="panel">
             <legend>Category</legend>
             <label>Name * <input name="name" value="{{ old('name', $category->name) }}" required maxlength="100" data-serp-source="title-fallback"></label>

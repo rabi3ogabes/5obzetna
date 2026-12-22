@@ -31,6 +31,12 @@ email/phone subscriber collection with newsletters, and a URL importer.
 - Subscribers: search, filter, enable/disable, **CSV export** (for SMS/WhatsApp tools)
 - Send updates: write a newsletter, send a test, send to all email subscribers (queued, with unsubscribe link and `List-Unsubscribe` header)
 - Import from URL: paste page links or a listing page, pick links, import as drafts
+- **AI content** (✨ AI assistant on movie, page and category forms): Claude writes the
+  description / page content, short summary, meta title, meta description and focus keyword
+  in Arabic; Nano Banana (Google Gemini API) or Higgsfield generates posters and backdrops.
+  Everything lands in the form for review; nothing is published until you click Save.
+  Keys, models, effort, house style and image style are edited in **Admin → AI content**,
+  with a usage log (requests, tokens, errors).
 - Settings: name, logo, description, social links, Google Analytics / Search Console / Bing verification, allowed video embed hosts
 
 **SEO built in**: clean Arabic (Unicode) URLs, unique titles/descriptions, canonical URLs,
@@ -44,7 +50,7 @@ CSRF everywhere, rate-limited forms and login (lockout after 5 failures), honeyp
 spam guard (no captcha needed), HTML sanitizer for all rich text, SSRF-safe importer (public
 IPs only, DNS pinning, size limits), video embeds restricted to a whitelist and sandboxed,
 encrypted sessions, hashed IPs in analytics (no raw IPs stored), CSV formula-injection guard,
-admin pages `no-store` + `noindex`.
+admin pages `no-store` + `noindex`, AI API keys encrypted at rest and write-only in the admin.
 
 ## Requirements
 
@@ -94,6 +100,29 @@ The scheduler runs the nightly SEO scan, prunes visits older than 400 days and o
 5. For every title: poster (2:3), backdrop, a unique description (150+ words), focus keyword.
 
 Outside `APP_ENV=production` the site sends `Disallow: /` in `robots.txt` so staging copies are never indexed.
+
+### AI content (optional)
+
+Open **Admin → AI content** and paste your keys; they are stored encrypted with `APP_KEY` and
+never shown again (re-enter them if you change `APP_KEY`). Alternatively set them in `.env`:
+
+| Provider | What it does | Key | `.env` fallback |
+|---|---|---|---|
+| Claude API | Text and SEO fields | [Claude Console](https://platform.claude.com/settings/keys) | `ANTHROPIC_API_KEY` |
+| Nano Banana (Gemini API) | Posters and backdrops | [Google AI Studio](https://aistudio.google.com/apikey) (billing enabled) | `GEMINI_API_KEY` |
+| Higgsfield API | Posters and backdrops | [Higgsfield Cloud](https://cloud.higgsfield.ai/) key + secret | `HF_API_KEY`, `HF_API_SECRET` |
+
+- Default Claude model: Claude Opus 5.6 (Sonnet 5.6 and Haiku 5.5 can be chosen). Opus 5.6
+  needs an API organization with standard 30-day data retention; under zero data retention
+  choose another model.
+- The Nano Banana model ID and the Higgsfield model path are editable, so a new model version
+  only needs its ID pasted in the settings.
+- The server must reach `api.anthropic.com`, `generativelanguage.googleapis.com` and
+  `api.higgsfield.ai` over HTTPS. Generation runs inside the web request (up to ~2–3 minutes
+  for images), so allow at least 240 s in PHP-FPM / your proxy (`request_terminate_timeout`,
+  `proxy_read_timeout`).
+- Each admin is limited to 10 AI requests per minute and 300 per day. Unused generated images
+  are deleted by the scheduler after two days.
 
 ### Behind Cloudflare or a load balancer
 

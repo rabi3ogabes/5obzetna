@@ -18,6 +18,9 @@ class Setting extends Model
 
     public const CACHE_KEY = 'site_settings';
 
+    /** Keys with this prefix hold encrypted secrets; see App\Support\AiSettings. */
+    public const SECRET_PREFIX = 'secret_';
+
     /** Defaults used until the admin saves the settings page. */
     public const DEFAULTS = [
         'site_name' => 'Cinema',
@@ -43,12 +46,16 @@ class Setting extends Model
     public static function allCached(): array
     {
         try {
-            $stored = Cache::rememberForever(self::CACHE_KEY, fn () => static::query()->pluck('value', 'key')->all());
+            $stored = Cache::rememberForever(self::CACHE_KEY, fn () => static::query()
+                ->where('key', 'not like', self::SECRET_PREFIX.'%')->pluck('value', 'key')->all());
         } catch (Throwable) {
             $stored = []; // DB not migrated yet
         }
 
-        return array_merge(self::DEFAULTS, array_filter($stored, fn ($v) => $v !== null));
+        // Encrypted secrets (API keys) never leave AiSettings: keep them out of views and the cache.
+        $stored = array_filter($stored, fn ($v, $k) => $v !== null && ! str_starts_with($k, self::SECRET_PREFIX), ARRAY_FILTER_USE_BOTH);
+
+        return array_merge(self::DEFAULTS, $stored);
     }
 
     public static function get(string $key, mixed $default = null): mixed

@@ -15,6 +15,8 @@
     @if($movie->exists) @method('PUT') @endif
 
     <div class="form-main">
+        @include('admin.partials.ai-panel', ['target' => 'movie', 'images' => true])
+
         <fieldset class="panel">
             <legend>Main information</legend>
             <div class="row-2">
@@ -103,9 +105,11 @@
         <div class="panel">
             <h3>Poster <small>2:3, e.g. 600×900</small></h3>
             @if($movie->poster)<img class="preview" src="{{ $movie->posterUrl() }}" alt=""><label class="check"><input type="checkbox" name="remove_poster" value="1"> Remove</label>@endif
+            @include('admin.partials.ai-image-slot', ['field' => 'poster'])
             <input type="file" name="poster" accept="image/jpeg,image/png,image/webp">
             <h3>Backdrop <small>16:9, e.g. 1920×1080</small></h3>
             @if($movie->backdrop)<img class="preview" src="{{ $movie->backdropUrl() }}" alt=""><label class="check"><input type="checkbox" name="remove_backdrop" value="1"> Remove</label>@endif
+            @include('admin.partials.ai-image-slot', ['field' => 'backdrop'])
             <input type="file" name="backdrop" accept="image/jpeg,image/png,image/webp">
         </div>
     </aside>
