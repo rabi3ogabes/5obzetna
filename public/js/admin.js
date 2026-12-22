@@ -11,11 +11,24 @@
   // Select all checkboxes (in the same form, or the form named by the "form" attribute)
   $$('[data-select-all]').forEach(master => master.addEventListener('change', () => {
     const formId = master.getAttribute('form');
-    const boxes = formId
-      ? $$(`input[type=checkbox][form="${formId}"][name]`)
-      : $$('input[type=checkbox][name="ids[]"]', master.closest('form'));
+    const group = master.dataset.group;
+    const boxes = group
+      ? $$(`input[type=checkbox][name][data-group="${group}"]`)
+      : formId
+        ? $$(`input[type=checkbox][form="${formId}"][name]`)
+        : $$('input[type=checkbox][name="ids[]"]', master.closest('form'));
     boxes.filter(b => !b.disabled).forEach(b => (b.checked = master.checked));
+    updateSelectedCounts();
   }));
+
+  // "N ticked" counters for grouped checkbox lists (catalogue import).
+  function updateSelectedCounts() {
+    $$('[data-count-selected]').forEach(out => {
+      const n = $$(`input[type=checkbox][name][data-group]:checked`, out.closest('form')).length;
+      out.textContent = `${n} ticked`;
+    });
+  }
+  document.addEventListener('change', e => { if (e.target.matches('input[name][data-group]')) updateSelectedCounts(); });
 
   // Character counters
   $$('[data-counter]').forEach(input => {

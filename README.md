@@ -6,8 +6,11 @@ email/phone subscriber collection with newsletters, and a URL importer.
 
 > **Content rights.** The site plays videos from YouTube, Vimeo, Dailymotion, direct files
 > or embed hosts **you** whitelist. Only publish videos you have the right to distribute.
-> The importer copies *metadata only* (title, description, poster) into unpublished drafts —
-> never video streams — and respects the source site's `robots.txt`.
+> The importer takes only the *facts* of a page (title, year, type, genres, director, cast, running
+> time) into unpublished drafts. The source's text, images and video streams are never copied: new text
+> is written by you or by Claude, posters are drawn new by the AI image provider, and videos must be
+> ones you have the rights to use (for example the channel's official YouTube upload). The source
+> site's `robots.txt` is respected.
 
 ## Features
 
@@ -31,6 +34,8 @@ email/phone subscriber collection with newsletters, and a URL importer.
 - Subscribers: search, filter, enable/disable, **CSV export** (for SMS/WhatsApp tools)
 - Send updates: write a newsletter, send a test, send to all email subscribers (queued, with unsubscribe link and `List-Unsubscribe` header)
 - Import from URL: paste page links or a listing page, pick links, import as drafts
+- Catalogue import: read a site's sitemap, tick films and series, and import them in the background
+  as drafts, with original Arabic text by Claude and a new AI poster for each (queue worker required)
 - **AI content** (✨ AI assistant on movie, page and category forms): Claude writes the
   description / page content, short summary, meta title, meta description and focus keyword
   in Arabic; Nano Banana (Google Gemini API) or Higgsfield generates posters and backdrops.
@@ -78,6 +83,8 @@ APP_DEBUG=false
 APP_URL=https://5obzetna.atharqatar.net
 SESSION_SECURE_COOKIE=true
 MAIL_FROM_ADDRESS="no-reply@atharqatar.net"
+# Catalogue import jobs with AI can take several minutes each
+DB_QUEUE_RETRY_AFTER=900
 ```
 
 `APP_URL` must be exactly this (https, no trailing slash): canonical links, the sitemap,

@@ -10,16 +10,15 @@ use App\Support\Slug;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use RuntimeException;
 use Throwable;
 
 /**
- * Imports the public metadata of a movie/series page from another website
- * (title, description, poster, year, genres…) as an UNPUBLISHED draft so the
- * admin can review it, rewrite the text (unique content ranks better) and add a
- * video source they are licensed to use. Video streams are never copied.
+ * Imports the public facts of a movie/series page from another website (title, year,
+ * type, genres, director, cast, running time) as an UNPUBLISHED draft. The source's
+ * text, images and video streams are never copied: the admin (or the AI, in a catalogue
+ * import) writes new text, makes new artwork and adds a video they are licensed to use.
  *
  * Respects robots.txt and uses SSRF-safe HTTP.
  */
@@ -37,51 +36,67 @@ class ContentImporter
             if ($existing = Movie::query()->where('source_url', $url)->first()) {
                 return $log('skipped', 'Already imported.', $existing);
             }
-            if (! $this->allowedByRobots($url)) {
-                return $log('skipped', 'Blocked by the site\'s robots.txt.');
-            }
-
-            $page = SafeHttp::get($url);
-            if (! str_contains($page['content_type'], 'html')) {
-                throw new RuntimeException('URL is not an HTML page.');
-            }
-
-            $data = $this->extract($page['body'], $page['url']);
-            if (! $data['title']) {
-                throw new RuntimeException('No title found on the page.');
-            }
-
-            $movie = new Movie([
-                'type' => $data['type'],
-                'title' => Str::limit($data['title'], 250, ''),
-                'slug' => Slug::unique($data['title'], Movie::query()),
-                'description' => $data['description'],
-                'excerpt' => Str::limit((string) $data['description'], 300),
-                'year' => $data['year'],
-                'duration' => $data['duration'],
-                'rating' => $data['rating'],
-                'director' => $data['director'],
-                'cast' => $data['cast'],
-                'language' => $data['language'],
-                'is_published' => false,
-                'source_url' => mb_substr($url, 0, 1000),
-            ]);
-
-            if ($data['image']) {
-                $movie->poster = $this->downloadImage($data['image']);
-            }
-            $movie->save();
-
-            $ids = $categoryIds;
-            if ($data['genres']) {
-                $ids = array_merge($ids, Category::query()->whereIn('name', $data['genres'])->pluck('id')->all());
-            }
-            $movie->categories()->sync(array_unique($ids));
+            $movie = $this->createDraft($url, $this->fetchFacts($url), $categoryIds);
 
             return $log('imported', 'Draft created: '.$movie->title, $movie);
         } catch (Throwable $e) {
-            return $log('failed', Str::limit($e->getMessage(), 500));
+            return $log($e instanceof RobotsBlocked ? 'skipped' : 'failed', Str::limit($e->getMessage(), 500));
         }
+    }
+
+    /**
+     * Download a page (respecting robots.txt) and read its public facts.
+     *
+     * @return array<string,mixed>
+     */
+    public function fetchFacts(string $url): array
+    {
+        if (! $this->allowedByRobots($url)) {
+            throw new RobotsBlocked('Blocked by the site\'s robots.txt.');
+        }
+
+        $page = SafeHttp::get($url);
+        if (! str_contains($page['content_type'], 'html')) {
+            throw new RuntimeException('URL is not an HTML page.');
+        }
+
+        $data = $this->extract($page['body'], $page['url']);
+        if (! $data['title']) {
+            throw new RuntimeException('No title found on the page.');
+        }
+
+        return $data;
+    }
+
+    /**
+     * Save the facts as an unpublished draft. The source's description and poster are left out:
+     * the text and artwork are made new (by the admin, or by AI in a catalogue import).
+     */
+    public function createDraft(string $url, array $data, array $categoryIds = []): Movie
+    {
+        $movie = new Movie([
+            'type' => $data['type'],
+            'title' => Str::limit($data['title'], 250, ''),
+            'original_title' => $data['original_title'] ? Str::limit($data['original_title'], 250, '') : null,
+            'slug' => Slug::unique($data['title'], Movie::query()),
+            'year' => $data['year'],
+            'duration' => $data['duration'],
+            'rating' => $data['rating'],
+            'director' => $data['director'],
+            'cast' => $data['cast'],
+            'language' => $data['language'],
+            'is_published' => false,
+            'source_url' => mb_substr($url, 0, 1000),
+        ]);
+        $movie->save();
+
+        $ids = $categoryIds;
+        if ($data['genres']) {
+            $ids = array_merge($ids, Category::query()->whereIn('name', $data['genres'])->pluck('id')->all());
+        }
+        $movie->categories()->sync(array_unique($ids));
+
+        return $movie;
     }
 
     /**
@@ -133,13 +148,110 @@ class ContentImporter
         return array_values($links);
     }
 
+    /**
+     * List the movie and series pages a site publishes in its sitemap (robots.txt "Sitemap:" lines,
+     * or /sitemap.xml), following one level of sitemap index. Episode, season, people, tag and
+     * blog sitemaps are skipped, and so is every URL robots.txt disallows.
+     *
+     * @return array{movie: list<array{url:string,label:string,imported:bool}>, series: list<array{url:string,label:string,imported:bool}>, sitemaps: int}
+     */
+    public function discoverSitemap(string $siteUrl, int $limit = 1000): array
+    {
+        $parts = parse_url(trim($siteUrl));
+        if (! isset($parts['host'])) {
+            throw new RuntimeException('Type the address of the site, e.g. https://example.com');
+        }
+        $origin = ($parts['scheme'] ?? 'https').'://'.$parts['host'];
+
+        $queue = [];
+        try {
+            $robots = SafeHttp::get($origin.'/robots.txt', 500_000)['body'];
+            preg_match_all('/^\s*sitemap\s*:\s*(\S+)/im', $robots, $m);
+            $queue = $m[1];
+        } catch (Throwable) {
+        }
+        $queue = $queue ?: [$origin.'/sitemap.xml'];
+
+        $urls = [];
+        $read = 0;
+        while ($queue && $read < 25 && count($urls) < $limit * 3) {
+            $sitemapUrl = array_shift($queue);
+            if (parse_url($sitemapUrl, PHP_URL_HOST) !== $parts['host'] || $this->skippedSitemap($sitemapUrl)) {
+                continue;
+            }
+            $read++;
+            try {
+                $xml = SafeHttp::get($sitemapUrl, 10_000_000)['body'];
+            } catch (Throwable) {
+                continue;
+            }
+            preg_match_all('~<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)~i', $xml, $m);
+            $locs = array_map(fn ($u) => html_entity_decode($u, ENT_QUOTES | ENT_XML1), $m[1]);
+            if (stripos($xml, '<sitemapindex') !== false) {
+                array_push($queue, ...$locs);
+            } else {
+                array_push($urls, ...$locs);
+            }
+        }
+        if ($read === 0) {
+            throw new RuntimeException('No sitemap found on '.$parts['host'].'.');
+        }
+
+        $found = ['movie' => [], 'series' => []];
+        foreach (array_unique($urls) as $url) {
+            $type = $this->titleType($url);
+            if (! $type || parse_url($url, PHP_URL_HOST) !== $parts['host'] || ! $this->allowedByRobots($url)) {
+                continue;
+            }
+            $slug = rawurldecode(basename((string) parse_url($url, PHP_URL_PATH)));
+            $found[$type][$url] = ['url' => $url, 'label' => Str::limit(trim(str_replace(['-', '_'], ' ', $slug)), 90), 'imported' => false];
+            if (count($found['movie']) + count($found['series']) >= $limit) {
+                break;
+            }
+        }
+
+        $all = array_merge(array_keys($found['movie']), array_keys($found['series']));
+        $imported = Movie::query()->whereIn('source_url', $all)->pluck('source_url')->flip();
+        foreach ($found as $type => $items) {
+            foreach ($items as $k => $item) {
+                $found[$type][$k]['imported'] = $imported->has($k);
+            }
+            $found[$type] = array_values($found[$type]);
+        }
+
+        return $found + ['sitemaps' => $read];
+    }
+
+    /** Sitemaps that never list movie or series pages. */
+    private function skippedSitemap(string $url): bool
+    {
+        return (bool) preg_match('~(episode|season|people|person|actor|cast|tag|categor|taxonom|genre|page|post|blog|news|author|image|video)[^/]*\.xml~i', (string) parse_url($url, PHP_URL_PATH));
+    }
+
+    /** "movie" or "series" from a URL path such as /movie/x or /series/y, else null. */
+    private function titleType(string $url): ?string
+    {
+        $path = strtolower(rawurldecode((string) parse_url($url, PHP_URL_PATH)));
+        if (preg_match('~/(episode|episodes|season|seasons|watch|download|tag|category|genre|person|people|actor)s?/~', $path)) {
+            return null;
+        }
+        if (preg_match('~/(movie|movies|film|films|aflam)/[^/]+/?$~', $path)) {
+            return 'movie';
+        }
+        if (preg_match('~/(series|serie|show|shows|tv|tvshows|mosalsalat|musalsalat)/[^/]+/?$~', $path)) {
+            return 'series';
+        }
+
+        return null;
+    }
+
     /** @return array<string,mixed> */
     public function extract(string $html, string $url): array
     {
         $x = $this->xpath($html);
         $meta = fn (string $q) => ($n = $x->query($q)->item(0)) instanceof \DOMElement ? trim($n->getAttribute('content')) : '';
 
-        $data = ['type' => 'movie', 'title' => null, 'description' => null, 'image' => null, 'year' => null,
+        $data = ['type' => 'movie', 'title' => null, 'original_title' => null, 'description' => null, 'image' => null, 'year' => null,
             'duration' => null, 'rating' => null, 'director' => null, 'cast' => null, 'language' => null, 'genres' => []];
 
         // 1) schema.org JSON-LD is the most reliable source.
@@ -193,6 +305,16 @@ class ContentImporter
         if ($data['title']) {
             // Strip " - SiteName" / " | SiteName" suffixes.
             $data['title'] = trim(preg_split('/\s+[|–—-]\s+(?=[^|–—-]+$)/u', html_entity_decode($data['title']))[0]);
+        }
+        // "Northern Wind • شرش": keep the Arabic name as the title and the other as the original title.
+        if ($data['title'] && preg_match('/^(.+?)\s+[•·]\s+(.+)$/u', $data['title'], $m)) {
+            [$first, $second] = [trim($m[1]), trim($m[2])];
+            $arabic = fn (string $t) => (bool) preg_match('/\p{Arabic}/u', $t);
+            if ($arabic($second) && ! $arabic($first)) {
+                [$data['title'], $data['original_title']] = [$second, $first];
+            } elseif ($arabic($first) && ! $arabic($second)) {
+                [$data['title'], $data['original_title']] = [$first, $second];
+            }
         }
         if (! $data['year'] && preg_match('/\b(19[5-9]\d|20[0-4]\d)\b/', (string) $data['title'].' '.$data['description'], $m)) {
             $data['year'] = (int) $m[1];
@@ -269,26 +391,6 @@ class ContentImporter
         }
 
         return $rules;
-    }
-
-    public function downloadImage(string $url): ?string
-    {
-        try {
-            $img = SafeHttp::get($url, 5_000_000);
-            $info = @getimagesizefromstring($img['body']);
-            $ext = match ($info['mime'] ?? null) {
-                'image/jpeg' => 'jpg', 'image/png' => 'png', 'image/webp' => 'webp', 'image/gif' => 'gif', default => null,
-            };
-            if (! $ext) {
-                return null;
-            }
-            $path = 'posters/'.now()->format('Y/m').'/'.Str::random(32).'.'.$ext;
-            Storage::disk('public')->put($path, $img['body']);
-
-            return $path;
-        } catch (Throwable) {
-            return null;
-        }
     }
 
     private function xpath(string $html): DOMXPath

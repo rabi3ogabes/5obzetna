@@ -74,6 +74,9 @@ Route::prefix(config('site.admin_path'))->name('admin.')->middleware(AdminLocale
         Route::get('/import', [Admin\ImportController::class, 'index'])->name('import.index');
         Route::post('/import/discover', [Admin\ImportController::class, 'discover'])->middleware('throttle:20,1')->name('import.discover');
         Route::post('/import', [Admin\ImportController::class, 'store'])->middleware('throttle:20,1')->name('import.store');
+        Route::post('/import/sitemap', [Admin\ImportController::class, 'sitemap'])->middleware('throttle:10,1')->name('import.sitemap');
+        Route::post('/import/queue', [Admin\ImportController::class, 'queue'])->middleware('throttle:10,1')->name('import.queue');
+        Route::post('/import/cancel', [Admin\ImportController::class, 'cancel'])->name('import.cancel');
 
         Route::get('/seo', [Admin\SeoController::class, 'index'])->name('seo.index');
         Route::post('/seo/scan', [Admin\SeoController::class, 'scanAll'])->middleware('throttle:5,1')->name('seo.scan');
