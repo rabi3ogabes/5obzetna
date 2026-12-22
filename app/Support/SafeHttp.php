@@ -4,6 +4,7 @@ namespace App\Support;
 
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
+use Throwable;
 
 /**
  * Outbound HTTP for admin features (content import, image download) with
@@ -84,11 +85,28 @@ class SafeHttp
             $port = $parts['port'] ?? (strtolower($parts['scheme']) === 'https' ? 443 : 80);
             $pin = trim($parts['host'], '[]').':'.$port.':'.(str_contains($ip, ':') ? '['.$ip.']' : $ip);
 
-            $response = Http::withHeaders([
-                'User-Agent' => self::USER_AGENT,
-                'Accept' => 'text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.8',
-            ])->withOptions(['allow_redirects' => false, 'stream' => true, 'curl' => [CURLOPT_RESOLVE => [$pin]]])
-                ->connectTimeout(5)->timeout(15)->get($url);
+            // No 'stream' option: Guzzle sends streamed requests through its stream handler, which
+            // ignores curl options and would drop the DNS pin. The progress callback aborts a download
+            // as soon as it (or its announced Content-Length) passes the size cap.
+            $tooLarge = false;
+            try {
+                $response = Http::withHeaders([
+                    'User-Agent' => self::USER_AGENT,
+                    'Accept' => 'text/html,application/xhtml+xml,image/*;q=0.9,*/*;q=0.8',
+                ])->withOptions([
+                    'allow_redirects' => false,
+                    'curl' => [CURLOPT_RESOLVE => [$pin]],
+                    'progress' => static function ($total, $done) use ($maxBytes, &$tooLarge) {
+                        if ($total > $maxBytes || $done > $maxBytes) {
+                            $tooLarge = true;
+                            throw new RuntimeException('Remote response is too large.');
+                        }
+                    },
+                ])->connectTimeout(5)->timeout(15)->get($url);
+            } catch (Throwable $e) {
+                // Guzzle wraps the progress callback's exception in a vague one: say what happened.
+                throw $tooLarge ? new RuntimeException('Remote response is too large.') : $e;
+            }
 
             if (in_array($response->status(), [301, 302, 303, 307, 308], true)) {
                 $location = $response->header('Location');
@@ -104,13 +122,9 @@ class SafeHttp
                 throw new RuntimeException('Remote server answered HTTP '.$response->status().'.');
             }
 
-            $stream = $response->toPsrResponse()->getBody();
-            $body = '';
-            while (! $stream->eof()) {
-                $body .= $stream->read(65536);
-                if (strlen($body) > $maxBytes) {
-                    throw new RuntimeException('Remote response is too large.');
-                }
+            $body = $response->body();
+            if (strlen($body) > $maxBytes) {
+                throw new RuntimeException('Remote response is too large.');
             }
 
             return ['body' => $body, 'url' => $url, 'content_type' => strtolower($response->header('Content-Type'))];
