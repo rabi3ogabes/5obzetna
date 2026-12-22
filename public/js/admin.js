@@ -21,6 +21,26 @@
     updateSelectedCounts();
   }));
 
+  // Live progress of a website crawl (Admin → Import): refresh the numbers every 5 seconds.
+  const crawlBox = document.querySelector('[data-crawl-live]');
+  if (crawlBox) {
+    const fmt = n => Number(n).toLocaleString('en');
+    const set = (field, text) => { const el = crawlBox.querySelector(`[data-field="${field}"]`); if (el) el.textContent = text; };
+    const poll = async () => {
+      try {
+        const res = await fetch(crawlBox.dataset.crawlStatus, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        if (!res.ok) return;
+        const p = await res.json();
+        set('visited', fmt(p.visited)); set('waiting', fmt(p.waiting)); set('titles', fmt(p.titles));
+        set('pending_imports', fmt(p.pending_imports)); set('message', p.message || '');
+        const bar = crawlBox.querySelector('[data-field="bar"]'); if (bar) bar.value = Math.min(p.visited, p.max_pages);
+        if (p.status !== 'running' || p.stalled) { location.reload(); return; }
+      } catch (e) { /* network hiccup: try again next time */ }
+      setTimeout(poll, 5000);
+    };
+    setTimeout(poll, 5000);
+  }
+
   // "N ticked" counters for grouped checkbox lists (catalogue import).
   function updateSelectedCounts() {
     $$('[data-count-selected]').forEach(out => {

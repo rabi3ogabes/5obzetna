@@ -34,8 +34,10 @@ email/phone subscriber collection with newsletters, and a URL importer.
 - Subscribers: search, filter, enable/disable, **CSV export** (for SMS/WhatsApp tools)
 - Send updates: write a newsletter, send a test, send to all email subscribers (queued, with unsubscribe link and `List-Unsubscribe` header)
 - Import from URL: paste page links or a listing page, pick links, import as drafts
-- Catalogue import: read a site's sitemap, tick films and series, and import them in the background
-  as drafts, with original Arabic text by Claude and a new AI poster for each (queue worker required)
+- Website crawl: type a site's address and the crawler follows its sitemap, links, sub-links and
+  sub-sub-links (depth and page limit you choose, one page a second, robots.txt obeyed), recognises film
+  and series pages (schema.org / Open Graph / address) and saves each as a draft, optionally with original
+  Arabic text by Claude and a new AI poster; live progress, stop and resume (queue worker required)
 - **AI content** (✨ AI assistant on movie, page and category forms): Claude writes the
   description / page content, short summary, meta title, meta description and focus keyword
   in Arabic; Nano Banana (Google Gemini API) or Higgsfield generates posters and backdrops.

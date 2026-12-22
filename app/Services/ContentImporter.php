@@ -149,13 +149,13 @@ class ContentImporter
     }
 
     /**
-     * List the movie and series pages a site publishes in its sitemap (robots.txt "Sitemap:" lines,
-     * or /sitemap.xml), following one level of sitemap index. Episode, season, people, tag and
-     * blog sitemaps are skipped, and so is every URL robots.txt disallows.
+     * Every page URL a site lists in its sitemaps (robots.txt "Sitemap:" lines, or /sitemap.xml),
+     * following sitemap indexes. Sitemaps of episodes, seasons, people, tags and blog posts are
+     * skipped, as are URLs on other hosts.
      *
-     * @return array{movie: list<array{url:string,label:string,imported:bool}>, series: list<array{url:string,label:string,imported:bool}>, sitemaps: int}
+     * @return list<string>
      */
-    public function discoverSitemap(string $siteUrl, int $limit = 1000): array
+    public function sitemapUrls(string $siteUrl, int $limit = 20000): array
     {
         $parts = parse_url(trim($siteUrl));
         if (! isset($parts['host'])) {
@@ -174,9 +174,9 @@ class ContentImporter
 
         $urls = [];
         $read = 0;
-        while ($queue && $read < 25 && count($urls) < $limit * 3) {
+        while ($queue && $read < 50 && count($urls) < $limit) {
             $sitemapUrl = array_shift($queue);
-            if (parse_url($sitemapUrl, PHP_URL_HOST) !== $parts['host'] || $this->skippedSitemap($sitemapUrl)) {
+            if (! self::sameSite((string) parse_url($sitemapUrl, PHP_URL_HOST), $parts['host']) || $this->skippedSitemap($sitemapUrl)) {
                 continue;
             }
             $read++;
@@ -190,36 +190,105 @@ class ContentImporter
             if (stripos($xml, '<sitemapindex') !== false) {
                 array_push($queue, ...$locs);
             } else {
-                array_push($urls, ...$locs);
+                foreach ($locs as $loc) {
+                    if (self::sameSite((string) parse_url($loc, PHP_URL_HOST), $parts['host'])) {
+                        $urls[$loc] = true;
+                    }
+                }
             }
         }
-        if ($read === 0) {
-            throw new RuntimeException('No sitemap found on '.$parts['host'].'.');
-        }
 
-        $found = ['movie' => [], 'series' => []];
-        foreach (array_unique($urls) as $url) {
-            $type = $this->titleType($url);
-            if (! $type || parse_url($url, PHP_URL_HOST) !== $parts['host'] || ! $this->allowedByRobots($url)) {
+        return array_slice(array_keys($urls), 0, $limit);
+    }
+
+    /**
+     * The links on a page that stay on the same site, cleaned up for crawling: no fragments, no
+     * tracking parameters, no files (images, scripts, PDFs…) and no account, search or feed pages.
+     *
+     * @return list<string>
+     */
+    public function pageLinks(string $html, string $pageUrl): array
+    {
+        $host = (string) parse_url($pageUrl, PHP_URL_HOST);
+        $links = [];
+        foreach ($this->xpath($html)->query('//a[@href]') as $a) {
+            $href = trim($a->getAttribute('href'));
+            if ($href === '' || preg_match('~^(mailto|tel|javascript|data|whatsapp|intent):~i', $href)) {
                 continue;
             }
-            $slug = rawurldecode(basename((string) parse_url($url, PHP_URL_PATH)));
-            $found[$type][$url] = ['url' => $url, 'label' => Str::limit(trim(str_replace(['-', '_'], ' ', $slug)), 90), 'imported' => false];
-            if (count($found['movie']) + count($found['series']) >= $limit) {
-                break;
+            $url = self::normalizeUrl(SafeHttp::absolute($href, $pageUrl));
+            $parts = parse_url($url);
+            if (! $url || ! in_array($parts['scheme'] ?? '', ['http', 'https'], true) || ! self::sameSite($parts['host'] ?? '', $host)) {
+                continue;
             }
+            $path = strtolower(rawurldecode($parts['path'] ?? '/'));
+            if (preg_match('~\.(jpe?g|png|gif|webp|avif|svg|ico|css|js|json|xml|pdf|zip|rar|mp4|mkv|m3u8|mp3|woff2?|ttf)$~', $path)
+                || preg_match('~/(wp-admin|wp-json|wp-login|cdn-cgi|feed|login|register|signup|account|cart|checkout|search|logout)(/|$)~', $path)
+                || isset(self::queryParams($url)['replytocom'])) {
+                continue;
+            }
+            $links[$url] = true;
         }
 
-        $all = array_merge(array_keys($found['movie']), array_keys($found['series']));
-        $imported = Movie::query()->whereIn('source_url', $all)->pluck('source_url')->flip();
-        foreach ($found as $type => $items) {
-            foreach ($items as $k => $item) {
-                $found[$type][$k]['imported'] = $imported->has($k);
-            }
-            $found[$type] = array_values($found[$type]);
+        return array_keys($links);
+    }
+
+    /** Drop the fragment and tracking parameters, so one page is not crawled under several addresses. */
+    public static function normalizeUrl(string $url): string
+    {
+        $url = preg_replace('/#.*$/', '', trim($url));
+        $parts = parse_url($url);
+        if (! isset($parts['host'])) {
+            return '';
+        }
+        $query = array_filter(self::queryParams($url), fn ($k) => ! preg_match('/^(utm_|fbclid|gclid|ref$|share)/i', (string) $k), ARRAY_FILTER_USE_KEY);
+        ksort($query);
+
+        return strtolower($parts['scheme'] ?? 'https').'://'.strtolower($parts['host']).(isset($parts['port']) ? ':'.$parts['port'] : '')
+            .($parts['path'] ?? '/').($query ? '?'.http_build_query($query) : '');
+    }
+
+    /** example.com and www.example.com are the same site. */
+    public static function sameSite(string $a, string $b): bool
+    {
+        $strip = fn (string $h) => preg_replace('/^www\./', '', strtolower($h));
+
+        return $a !== '' && $strip($a) === $strip($b);
+    }
+
+    /** @return array<string,mixed> */
+    private static function queryParams(string $url): array
+    {
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
+
+        return $q;
+    }
+
+    /**
+     * "movie" or "series" when a page is about one film or one series, else null. The page's own
+     * structured data decides first (schema.org, then Open Graph); its address only when it has none.
+     * Episode and season pages are not titles of their own.
+     */
+    public function titleKind(array $data, string $url): ?string
+    {
+        $types = $data['schema_types'] ?? [];
+        if (in_array('Movie', $types, true)) {
+            return 'movie';
+        }
+        if (array_intersect(['TVEpisode', 'Episode', 'TVSeason'], $types)) {
+            return null;
+        }
+        if (array_intersect(['TVSeries', 'CreativeWorkSeries'], $types)) {
+            return 'series';
         }
 
-        return $found + ['sitemaps' => $read];
+        return match ($data['og_type'] ?? '') {
+            'video.movie' => 'movie',
+            'video.tv_show' => 'series',
+            'video.episode' => null,
+            // The address alone is weak evidence (/movies/drama can be a listing): the page must also carry a film fact.
+            default => ($data['year'] || $data['duration'] || $data['director'] || $data['cast'] || $data['genres']) ? $this->urlKind($url) : null,
+        };
     }
 
     /** Sitemaps that never list movie or series pages. */
@@ -229,7 +298,7 @@ class ContentImporter
     }
 
     /** "movie" or "series" from a URL path such as /movie/x or /series/y, else null. */
-    private function titleType(string $url): ?string
+    public function urlKind(string $url): ?string
     {
         $path = strtolower(rawurldecode((string) parse_url($url, PHP_URL_PATH)));
         if (preg_match('~/(episode|episodes|season|seasons|watch|download|tag|category|genre|person|people|actor)s?/~', $path)) {
@@ -252,7 +321,8 @@ class ContentImporter
         $meta = fn (string $q) => ($n = $x->query($q)->item(0)) instanceof \DOMElement ? trim($n->getAttribute('content')) : '';
 
         $data = ['type' => 'movie', 'title' => null, 'original_title' => null, 'description' => null, 'image' => null, 'year' => null,
-            'duration' => null, 'rating' => null, 'director' => null, 'cast' => null, 'language' => null, 'genres' => []];
+            'duration' => null, 'rating' => null, 'director' => null, 'cast' => null, 'language' => null, 'genres' => [],
+            'schema_types' => [], 'og_type' => null];
 
         // 1) schema.org JSON-LD is the most reliable source.
         foreach ($x->query('//script[@type="application/ld+json"]') as $node) {
@@ -266,6 +336,7 @@ class ContentImporter
                 if (! in_array($type, ['Movie', 'TVSeries', 'TVSeason', 'TVEpisode', 'Episode', 'VideoObject', 'CreativeWorkSeries'], true)) {
                     continue;
                 }
+                $data['schema_types'][] = $type;
                 $data['type'] = in_array($type, ['TVSeries', 'TVSeason', 'CreativeWorkSeries'], true) ? 'series' : 'movie';
                 $data['title'] ??= $this->str($item['name'] ?? null);
                 $data['description'] ??= $this->str($item['description'] ?? null);
@@ -293,7 +364,8 @@ class ContentImporter
         $data['title'] ??= $meta('//meta[@property="og:title"]') ?: null;
         $data['description'] ??= $meta('//meta[@property="og:description"]') ?: ($meta('//meta[@name="description"]') ?: null);
         $data['image'] ??= $meta('//meta[@property="og:image"]') ?: ($meta('//meta[@name="twitter:image"]') ?: null);
-        if ($meta('//meta[@property="og:type"]') === 'video.tv_show') {
+        $data['og_type'] = $meta('//meta[@property="og:type"]') ?: null;
+        if ($data['og_type'] === 'video.tv_show') {
             $data['type'] = 'series';
         }
 

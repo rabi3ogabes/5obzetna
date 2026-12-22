@@ -7,67 +7,75 @@
     Video streams are never copied — add a video you have the rights to use, such as the channel's official YouTube upload. The site's robots.txt is respected.
 </div>
 
-<form method="post" action="{{ route('admin.import.sitemap') }}" class="panel">
-    @csrf
-    <h2>Import a whole catalogue <small>from the site's sitemap</small></h2>
-    <p class="muted small">Type a site's address: its sitemap is read and every film and series page it lists is shown, so you can tick the ones to import.
-        Only the facts are taken (title, year, type, genres, director, cast, running time). Claude writes new Arabic text from those facts and the AI image provider draws a new poster — nothing of the source's text or images is reused.</p>
-    <div class="inline-form">
-        <input type="url" name="site_url" value="{{ old('site_url', $catalogUrl) }}" placeholder="https://example.com" required dir="ltr" aria-label="Site address">
-        <button class="btn" type="submit">Find titles</button>
+@if($crawl)
+@php($p = $crawl->progress())
+<div class="panel crawl-status" data-crawl-status="{{ route('admin.import.crawl.status', $crawl) }}" @if($crawl->isRunning() && ! $p['stalled']) data-crawl-live @endif>
+    <div class="panel-head">
+        <h2>Crawl of {{ $crawl->host }} <span class="tag-sm tag-{{ $crawl->status }}" data-field="status">{{ $crawl->status }}</span></h2>
+        <div class="crawl-actions">
+            @if($crawl->isRunning())
+                @if($p['stalled'])
+                    <form method="post" action="{{ route('admin.import.crawl.resume', $crawl) }}">@csrf<button class="btn btn-sm btn-primary" type="submit">Resume</button></form>
+                @endif
+                <form method="post" action="{{ route('admin.import.crawl.stop', $crawl) }}">@csrf<button class="btn btn-sm" type="submit">Stop crawling</button></form>
+            @endif
+        </div>
     </div>
-</form>
-
-@if($pending)
-<div class="panel catalog-status">
-    <p><strong>{{ $pending }}</strong> title(s) are waiting or being imported in the background. Refresh this page to follow the progress below.</p>
-    <form method="post" action="{{ route('admin.import.cancel') }}">@csrf<button class="btn btn-sm" type="submit">Cancel the ones not started</button></form>
+    <progress max="{{ $p['max_pages'] }}" value="{{ min($p['visited'], $p['max_pages']) }}" data-field="bar"></progress>
+    <dl class="crawl-stats">
+        <div><dt>Pages visited</dt><dd><span data-field="visited">{{ number_format($p['visited']) }}</span> / {{ number_format($p['max_pages']) }}</dd></div>
+        <div><dt>Links waiting</dt><dd data-field="waiting">{{ number_format($p['waiting']) }}</dd></div>
+        <div><dt>Films &amp; series found</dt><dd data-field="titles">{{ number_format($p['titles']) }}</dd></div>
+        <div><dt>Drafts still importing</dt><dd data-field="pending_imports">{{ number_format($pending) }}</dd></div>
+    </dl>
+    <p class="small muted" data-field="message">{{ $p['message'] }}</p>
+    @if($p['stalled'])<p class="small key-state">No progress for 10 minutes — the background worker was probably restarted. Press Resume to continue.</p>@endif
+    <p class="small muted">Up to {{ $crawl->max_depth }} clicks from <span dir="ltr">{{ $crawl->start_url }}</span>. Started {{ $crawl->created_at->diffForHumans() }}.
+        @if($pending)<form method="post" action="{{ route('admin.import.cancel') }}" class="inline">@csrf<button class="btn-link small" type="submit">Cancel the {{ $pending }} drafts not yet imported</button></form>@endif</p>
 </div>
 @endif
 
-@if($catalog && (count($catalog['movie']) || count($catalog['series'])))
-<form method="post" action="{{ route('admin.import.queue') }}" class="panel">
+<form method="post" action="{{ route('admin.import.crawl') }}" class="panel">
     @csrf
-    <div class="panel-head"><h2>Titles found on {{ parse_url($catalogUrl, PHP_URL_HOST) }}</h2><span class="muted small" data-count-selected>0 ticked</span></div>
-    <div class="grid-2">
-        @foreach(['movie' => 'Films', 'series' => 'Series'] as $type => $heading)
-            <div>
-                <div class="panel-head"><h3>{{ $heading }} <small class="muted">({{ count($catalog[$type]) }})</small></h3>
-                    @if(count($catalog[$type]))<label class="check small"><input type="checkbox" data-select-all data-group="{{ $type }}"> Select all</label>@endif</div>
-                <ul class="link-pick">
-                    @forelse($catalog[$type] as $item)
-                        <li><label class="check">
-                            <input type="checkbox" name="catalog[]" value="{{ $item['url'] }}" data-group="{{ $type }}" @disabled($item['imported'])>
-                            <span dir="auto">{{ $item['label'] }} @if($item['imported'])<span class="tag-sm">already imported</span>@endif</span>
-                        </label></li>
-                    @empty
-                        <li class="muted small">None found.</li>
-                    @endforelse
-                </ul>
-            </div>
-        @endforeach
+    <h2>Crawl a website <small>find and import every film and series page</small></h2>
+    <p class="muted small">Type a site's address. The crawler reads its sitemap, opens the start page and follows every link on the same site — links, sub-links and sub-sub-links — up to the depth you choose.
+        Each page about a film or a series is saved as an <strong>unpublished draft</strong> with its facts (title, year, type, genres, director, cast, running time), ready for you to work on its content.
+        Episode, season, category and other pages are visited for their links but not imported. One page is read per second and robots.txt is obeyed.</p>
+    <div class="inline-form">
+        <input type="url" name="site_url" value="{{ old('site_url', $crawl?->start_url) }}" placeholder="https://example.com" required dir="ltr" aria-label="Site address">
+        <button class="btn btn-primary" type="submit" @disabled($crawl?->isRunning())>Start crawling</button>
     </div>
-
-    <fieldset class="catalog-options">
-        <legend>For each title</legend>
-        <label class="check"><input type="checkbox" name="ai_text" value="1" @checked($aiReady['text']) @disabled(! $aiReady['text'])>
-            Write original Arabic text with Claude <small class="muted">(description, excerpt and SEO fields)</small>
+    <div class="row-2">
+        <div>
+            <label for="max_depth">How deep to follow links</label>
+            <select name="max_depth" id="max_depth">
+                @foreach([1 => '1 — the start page\'s links', 2 => '2 — links and sub-links', 3 => '3 — sub-sub-links (recommended)', 4 => '4', 5 => '5 — very deep'] as $d => $label)
+                    <option value="{{ $d }}" @selected((int) old('max_depth', 3) === $d)>{{ $label }}</option>
+                @endforeach
+            </select>
+        </div>
+        <div>
+            <label for="max_pages">Most pages to visit</label>
+            <input type="number" name="max_pages" id="max_pages" min="20" max="10000" step="10" value="{{ old('max_pages', 2000) }}">
+            <small class="muted">At one page a second, 2,000 pages take about 35 minutes.</small>
+        </div>
+    </div>
+    <details class="catalog-options">
+        <summary>Options for the imported drafts</summary>
+        <label class="check"><input type="checkbox" name="ai_text" value="1" @checked(old('ai_text')) @disabled(! $aiReady['text'])>
+            Write original Arabic text with Claude <small class="muted">(description, excerpt and SEO fields — one Claude request per title)</small>
             @unless($aiReady['text'])<small class="key-state">— add your Claude key in <a href="{{ route('admin.ai.edit') }}">AI content</a></small>@endunless</label>
-        <label class="check"><input type="checkbox" name="ai_image" value="1" @checked($aiReady['image']) @disabled(! $aiReady['image'])>
-            Generate a new poster with AI
+        <label class="check"><input type="checkbox" name="ai_image" value="1" @checked(old('ai_image')) @disabled(! $aiReady['image'])>
+            Generate a new poster with AI <small class="muted">(one image per title)</small>
             @unless($aiReady['image'])<small class="key-state">— add your image provider key in <a href="{{ route('admin.ai.edit') }}">AI content</a></small>@endunless</label>
-        <details>
-            <summary>Also add every title to categories (optional)</summary>
-            <div class="check-list">
-                @foreach($categories as $c)<label class="check"><input type="checkbox" name="categories[]" value="{{ $c->id }}"> {{ $c->name }}</label>@endforeach
-            </div>
-        </details>
-        <p class="small muted">Each title costs one Claude request and one image on your own AI accounts. Titles are imported one at a time in the background
-            (about a minute each with AI) and stay <strong>unpublished drafts</strong> until you review and publish them. Up to 300 titles per batch.</p>
-    </fieldset>
-    <button class="btn btn-primary" type="submit">Import ticked titles as drafts</button>
+        <p class="small muted">Leave both unticked to bring in the facts only and work on each page's content yourself (the AI buttons on each movie's form still work).</p>
+        <p class="small">Also add every title to these categories:</p>
+        <div class="check-list">
+            @foreach($categories as $c)<label class="check"><input type="checkbox" name="categories[]" value="{{ $c->id }}"> {{ $c->name }}</label>@endforeach
+        </div>
+    </details>
+    @if($crawl?->isRunning())<p class="small key-state">A crawl is running. Stop it before starting another.</p>@endif
 </form>
-@endif
 
 <div class="grid-2">
     <form method="post" action="{{ route('admin.import.discover') }}" class="panel">
