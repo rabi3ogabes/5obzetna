@@ -69,6 +69,22 @@ Edit `.env`: `APP_URL` (with `https://`), database settings, `ADMIN_PATH`, `ADMI
 `ADMIN_PASSWORD`, mail settings (`MAIL_*`) and, in production, `APP_ENV=production` and
 `APP_DEBUG=false`.
 
+For the live site on **5obzetna.atharqatar.net**, the important `.env` lines are:
+
+```dotenv
+APP_NAME="5obzetna"
+APP_ENV=production
+APP_DEBUG=false
+APP_URL=https://5obzetna.atharqatar.net
+SESSION_SECURE_COOKIE=true
+MAIL_FROM_ADDRESS="no-reply@atharqatar.net"
+```
+
+`APP_URL` must be exactly this (https, no trailing slash): canonical links, the sitemap,
+Open Graph tags, `robots.txt` and unsubscribe links are all built from it. Point the domain's
+web root at the `public/` folder, not the project root. If the site sits behind Cloudflare,
+also set `TRUSTED_PROXIES` (see below).
+
 ```bash
 php artisan migrate --seed        # tables, categories, policy pages, first admin from .env
 php artisan storage:link          # public URLs for uploaded posters
@@ -93,9 +109,9 @@ The scheduler runs the nightly SEO scan, prunes visits older than 400 days and o
 
 ### Go-live checklist for Google
 
-1. Serve the site over HTTPS only and set `APP_URL=https://…`, `APP_ENV=production`.
+1. Serve the site over HTTPS only and set `APP_URL=https://5obzetna.atharqatar.net`, `APP_ENV=production`.
 2. Admin → Settings: site name, description, logo, default share image, contact email.
-3. Add the site to Google Search Console, paste the verification code in Settings, then submit `https://your-domain/sitemap.xml`.
+3. Add the site to Google Search Console, paste the verification code in Settings, then submit `https://5obzetna.atharqatar.net/sitemap.xml`.
 4. Admin → SEO checklist → *Scan whole site*, fix the red/orange items first.
 5. For every title: poster (2:3), backdrop, a unique description (150+ words), focus keyword.
 
