@@ -1,0 +1,21 @@
+# Project guide
+
+Laravel 13 (PHP 8.3) movie/series streaming site. Arabic RTL front end (`APP_LOCALE=ar`,
+strings in `lang/ar.json`), English admin (`AdminLocale` middleware). See README.md for features and setup.
+
+## Conventions
+- No front-end build: plain CSS/JS in `public/css` and `public/js`. Do not add Vite/Tailwind.
+- Strict CSP (`app/Http/Middleware/SecurityHeaders.php`): no inline styles or `style=""` attributes;
+  inline `<script>` only with `nonce="{{ $cspNonce }}"`. Add CSS classes instead.
+- Cache stores are not allowed to unserialize objects (`config/cache.php`): cache arrays/IDs only, then load models.
+- All admin rich text goes through `App\Support\HtmlSanitizer::clean()`; remote fetches through `App\Support\SafeHttp`.
+- Video URLs go through `App\Support\VideoSource` (whitelisted hosts only).
+- Per-request SEO data: inject `App\Support\Seo` in controllers (`set()`, `breadcrumb()`, `schema()`, `noindex()`).
+- After saving a movie/page/category, call `SeoAuditService::auditModel()` so the admin score stays fresh.
+- New public strings: add the Arabic translation to `lang/ar.json`.
+
+## Commands
+- `php artisan test` — feature + unit tests (sqlite in memory)
+- `php artisan site:seo-audit` — scan every public page and store scores
+- `php artisan site:admin {email}` — create or reset an admin
+- `php artisan db:seed --class=DemoSeeder` — demo content (local only)
