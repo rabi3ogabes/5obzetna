@@ -79,6 +79,7 @@ Route::prefix(config('site.admin_path'))->name('admin.')->middleware(AdminLocale
         Route::post('/import/crawl/{run}/stop', [Admin\ImportController::class, 'crawlStop'])->name('import.crawl.stop');
         Route::post('/import/crawl/{run}/resume', [Admin\ImportController::class, 'crawlResume'])->name('import.crawl.resume');
         Route::post('/import/cancel', [Admin\ImportController::class, 'cancel'])->name('import.cancel');
+        Route::post('/import/ai-fill', [Admin\ImportController::class, 'aiFill'])->middleware('throttle:10,1')->name('import.ai-fill');
 
         Route::get('/seo', [Admin\SeoController::class, 'index'])->name('seo.index');
         Route::post('/seo/scan', [Admin\SeoController::class, 'scanAll'])->middleware('throttle:5,1')->name('seo.scan');

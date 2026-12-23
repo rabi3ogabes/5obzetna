@@ -4,14 +4,18 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\CrawlSite;
+use App\Jobs\WriteDraftWithAi;
 use App\Models\Category;
 use App\Models\CrawlRun;
 use App\Models\ImportLog;
+use App\Models\Movie;
+use App\Services\Ai\DraftWriter;
 use App\Services\ContentImporter;
 use App\Services\SiteCrawler;
 use App\Support\AiSettings;
 use App\Support\SafeHttp;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 class ImportController extends Controller
@@ -25,11 +29,8 @@ class ImportController extends Controller
             'listingUrl' => session('listing_url'),
             'crawl' => CrawlRun::query()->latest('id')->first(),
             'pending' => ImportLog::query()->whereIn('status', ['queued', 'processing'])->count(),
-            'aiReady' => [
-                'text' => AiSettings::enabled('ai_text_enabled') && AiSettings::secretSource('claude_key') !== null,
-                'image' => AiSettings::enabled('ai_image_enabled') && AiSettings::secretSource(
-                    AiSettings::get('ai_image_provider') === 'higgsfield' ? 'higgsfield_key' : 'gemini_key') !== null,
-            ],
+            'aiReady' => DraftWriter::ready(),
+            'drafts' => $this->draftCounts(),
         ]);
     }
 
@@ -117,6 +118,57 @@ class ImportController extends Controller
     }
 
     /** Stop the titles that have not started yet. */
+    /** Queue AI text and/or posters for unpublished drafts that have none yet. */
+    public function aiFill(Request $request)
+    {
+        $data = $request->validate([
+            'ai_text' => ['nullable', 'boolean'],
+            'ai_image' => ['nullable', 'boolean'],
+            'limit' => ['required', 'integer', 'min:1', 'max:2000'],
+        ]);
+        $text = (bool) ($data['ai_text'] ?? false);
+        $image = (bool) ($data['ai_image'] ?? false);
+        $ready = DraftWriter::ready();
+
+        if (! $text && ! $image) {
+            return back()->with('error', 'Choose the text, the posters or both.');
+        }
+        if (($text && ! $ready['text']) || ($image && ! $ready['image'])) {
+            return back()->with('error', 'Save the API key for what you chose in AI content first.');
+        }
+
+        $ids = Movie::query()->where('is_published', false)
+            ->where(function ($q) use ($text, $image) {
+                if ($text) {
+                    $q->orWhereNull('description')->orWhere('description', '');
+                }
+                if ($image) {
+                    $q->orWhereNull('poster')->orWhere('poster', '');
+                }
+            })
+            ->orderBy('id')->limit($data['limit'])->pluck('id');
+
+        foreach ($ids as $id) {
+            WriteDraftWithAi::dispatch($id, $text, $image, $request->user()->id);
+        }
+
+        return back()->with('success', $ids->isEmpty()
+            ? 'Every draft already has what you chose.'
+            : "Writing {$ids->count()} draft(s) in the background. Each takes about a minute: the counts below go down as they finish.");
+    }
+
+    /** @return array{no_text:int,no_poster:int,writing:int} */
+    private function draftCounts(): array
+    {
+        $drafts = Movie::query()->where('is_published', false);
+
+        return [
+            'no_text' => (clone $drafts)->where(fn ($q) => $q->whereNull('description')->orWhere('description', ''))->count(),
+            'no_poster' => (clone $drafts)->where(fn ($q) => $q->whereNull('poster')->orWhere('poster', ''))->count(),
+            'writing' => (int) rescue(fn () => DB::table('jobs')->where('payload', 'like', '%WriteDraftWithAi%')->count(), 0, report: false),
+        ];
+    }
+
     public function cancel()
     {
         $count = ImportLog::query()->where('status', 'queued')->update(['status' => 'cancelled', 'message' => 'Cancelled before it started.']);

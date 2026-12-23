@@ -257,6 +257,39 @@ class CatalogImportTest extends TestCase
         $this->assertStringContainsString('poster not made', $log->fresh()->message);
     }
 
+    public function test_existing_drafts_get_ai_text_and_posters_without_touching_what_they_have(): void
+    {
+        $this->fakeSourceSite();
+        $this->enableAi();
+        $bare = Movie::query()->create(['type' => 'movie', 'title' => 'شرش', 'original_title' => 'Northern Wind', 'year' => 2017, 'slug' => 'a']);
+        $written = Movie::query()->create(['type' => 'movie', 'title' => 'كتبته', 'slug' => 'b', 'description' => '<p>My own text.</p>', 'poster' => 'posters/mine.jpg']);
+        $published = Movie::query()->create(['type' => 'movie', 'title' => 'منشور', 'slug' => 'c', 'is_published' => true]);
+
+        $this->actingAs($this->admin)->get(route('admin.import.index'))->assertOk()->assertSee('Write the drafts with AI');
+        $this->actingAs($this->admin)->post(route('admin.import.ai-fill'), ['ai_text' => '1', 'ai_image' => '1', 'limit' => 25])
+            ->assertRedirect()->assertSessionHas('success');
+
+        $bare->refresh();
+        $this->assertStringContainsString('نص أصلي كتبه الذكاء الاصطناعي', $bare->description);
+        $this->assertStringStartsWith('posters/', $bare->poster);
+        Storage::disk('public')->assertExists($bare->poster);
+        $this->assertFalse($bare->is_published);
+        $this->assertSame('<p>My own text.</p>', $written->fresh()->description);
+        $this->assertSame('posters/mine.jpg', $written->fresh()->poster);
+        $this->assertNull($published->fresh()->description);
+        $this->assertSame(2, AiGeneration::query()->where('success', true)->count(), 'One text and one poster, for the bare draft only');
+    }
+
+    public function test_writing_drafts_with_ai_needs_the_keys(): void
+    {
+        Queue::fake();
+        Movie::query()->create(['type' => 'movie', 'title' => 'شرش', 'slug' => 'a']);
+
+        $this->actingAs($this->admin)->post(route('admin.import.ai-fill'), ['ai_text' => '1', 'limit' => 5])->assertSessionHas('error');
+        $this->actingAs($this->admin)->post(route('admin.import.ai-fill'), ['limit' => 5])->assertSessionHas('error');
+        Queue::assertNothingPushed();
+    }
+
     public function test_ai_options_need_their_keys(): void
     {
         Queue::fake();
