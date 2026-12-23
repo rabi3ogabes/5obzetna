@@ -361,6 +361,24 @@ class CatalogImportTest extends TestCase
         $this->assertSame(1, CrawlRun::query()->sole()->titles_found);
     }
 
+    public function test_paged_copies_and_second_listings_of_a_title_are_not_imported_again(): void
+    {
+        $s = self::SITE;
+        $ld = ['@type' => 'Movie', 'name' => 'Khochkhach خشخاش', 'datePublished' => '2005-01-01'];
+        Http::fake([
+            "{$s}/robots.txt" => Http::response('User-agent: *', 200, ['Content-Type' => 'text/plain']),
+            "{$s}/movie/khochkhach?page=2" => Http::response(self::html('Khochkhach خشخاش', [], $ld), 200, ['Content-Type' => 'text/html']),
+            "{$s}/movie/khochkhach" => Http::response(self::html('Khochkhach خشخاش', ['/movie/khochkhach?page=2', '/movie/fleur-doubli'], $ld), 200, ['Content-Type' => 'text/html']),
+            "{$s}/movie/fleur-doubli" => Http::response(self::html("Fleur d'oubli خشخاش", [], ['@type' => 'Movie', 'name' => "Fleur d'oubli خشخاش", 'datePublished' => '2005-06-01']), 200, ['Content-Type' => 'text/html']),
+            '*' => Http::response('not found', 404),
+        ]);
+
+        $this->crawl(['site_url' => $s.'/movie/khochkhach'])->assertRedirect();
+
+        $this->assertSame([$s.'/movie/khochkhach'], Movie::query()->pluck('source_url')->all());
+        $this->assertSame(1, $this->fetched('/movie/fleur-doubli'), 'The second listing is still visited for its links');
+    }
+
     public function test_tidy_command_removes_drafts_imported_twice(): void
     {
         $raw = self::SITE.'/movie/jad-جاد';
@@ -377,6 +395,22 @@ class CatalogImportTest extends TestCase
 
         $this->assertModelExists($first);
         $this->assertModelMissing($copy);
+
+        // A "?page=" copy of a series page, and one film listed under two foreign names.
+        $series = Movie::query()->create(['type' => 'series', 'title' => 'الدوامة', 'slug' => 's1', 'source_url' => self::SITE.'/series/el-dawama']);
+        $page2 = Movie::query()->create(['type' => 'series', 'title' => 'الدوامة', 'slug' => 's2', 'source_url' => self::SITE.'/series/el-dawama?page=2']);
+        $english = Movie::query()->create(['type' => 'movie', 'title' => 'خشخاش', 'year' => 2005, 'slug' => 'k1', 'source_url' => self::SITE.'/movie/khochkhach']);
+        $french = Movie::query()->create(['type' => 'movie', 'title' => 'خشخاش', 'year' => 2005, 'slug' => 'k2', 'source_url' => self::SITE.'/movie/fleur-doubli']);
+        $remake = Movie::query()->create(['type' => 'movie', 'title' => 'خشخاش', 'year' => 2024, 'slug' => 'k3', 'source_url' => self::SITE.'/movie/khochkhach-2024']);
+
+        $this->artisan('site:tidy-imports', ['--dedupe' => true, '--dry-run' => true])->expectsOutputToContain('Would remove 2 duplicate draft(s)')->assertSuccessful();
+        $this->artisan('site:tidy-imports', ['--dedupe' => true])->expectsOutputToContain('Removed 2 duplicate draft(s)')->assertSuccessful();
+
+        $this->assertModelExists($series);
+        $this->assertModelMissing($page2);
+        $this->assertModelExists($english);
+        $this->assertModelMissing($french);
+        $this->assertModelExists($remake, 'Another year is another film');
         $this->assertSame(ContentImporter::normalizeUrl(self::SITE.'/movie/غيبوبة'), $other->fresh()->source_url, 'Addresses are stored in one spelling');
     }
 
