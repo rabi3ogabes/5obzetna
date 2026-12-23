@@ -16,6 +16,9 @@ use Illuminate\Support\Facades\Storage;
  */
 class TidyImports extends Command
 {
+    /** @var array<int,true> drafts removed (or, in a dry run, that would be) */
+    private array $removedIds = [];
+
     protected $signature = 'site:tidy-imports
         {--movie-category= : category (id or exact name) for imported films that have none}
         {--series-category= : category (id or exact name) for imported series that have none}
@@ -40,6 +43,7 @@ class TidyImports extends Command
             $categories[$type] = $category;
         }
 
+        $this->removedIds = [];
         $dry = (bool) $this->option('dry-run');
         $removed = $this->canonicalizeSources($dry, (bool) $this->option('dedupe'));
         $renamed = $filed = 0;
@@ -72,37 +76,54 @@ class TidyImports extends Command
     }
 
     /**
-     * Store every imported draft's source address in one spelling (see ContentImporter::normalizeUrl),
-     * so the crawler recognises pages it has already imported. With $dedupe, drafts that turn out to
-     * come from the same page are merged: the published one (or else the last edited) is kept, and the
-     * other unpublished copies are deleted.
+     * Store every imported draft's source address in one form (ContentImporter::titleUrl), so the
+     * crawler recognises pages it has already imported. With $dedupe, drafts that turn out to be the
+     * same title are merged: the same page under two spellings or with a "?page=" suffix, or the same
+     * Arabic title, type and year under two addresses. The published copy, or else the one from the
+     * plain address, or else the oldest, is kept; the other unpublished copies are deleted.
      */
     private function canonicalizeSources(bool $dry, bool $dedupe): int
     {
-        $groups = Movie::query()->whereNotNull('source_url')->get(['id', 'title', 'source_url', 'is_published', 'poster', 'updated_at'])
-            ->groupBy(fn (Movie $m) => ContentImporter::normalizeUrl($m->source_url));
+        $columns = ['id', 'type', 'title', 'year', 'source_url', 'is_published', 'poster'];
+        $keepFirst = fn (Movie $m) => [(int) ! $m->is_published, (int) str_contains($m->source_url, '?'), $m->id];
 
         $removed = 0;
-        foreach ($groups as $url => $movies) {
-            $keep = $movies->sortByDesc(fn (Movie $m) => [(int) $m->is_published, $m->updated_at?->timestamp ?? 0, -$m->id])->first();
-            foreach ($movies as $movie) {
-                if ($movie->is($keep)) {
-                    continue;
-                }
-                if (! $dedupe || $movie->is_published) {
-                    continue 2; // leave the whole group as it is: two rows can't share one address
-                }
-                $this->line("{$movie->id}: duplicate of {$keep->id} ({$keep->title}) — removed");
-                $removed++;
-                if (! $dry) {
-                    if ($movie->poster) {
-                        Storage::disk('public')->delete($movie->poster);
-                    }
-                    $movie->delete();
-                }
-            }
-            if (! $dry && $keep->source_url !== $url && $url !== '') {
+        $byPage = Movie::query()->whereNotNull('source_url')->get($columns)->groupBy(fn (Movie $m) => ContentImporter::titleUrl($m->source_url));
+        foreach ($byPage as $url => $movies) {
+            $keep = $movies->sortBy($keepFirst)->first();
+            $removed += $this->removeCopies($movies, $keep, $dry, $dedupe);
+            if (! $dry && $url !== '' && $keep->source_url !== $url && ($dedupe || $movies->count() === 1)) {
                 Movie::query()->whereKey($keep->id)->update(['source_url' => mb_substr($url, 0, 1000)]);
+            }
+        }
+
+        if ($dedupe) {
+            $byTitle = Movie::query()->whereNotNull('source_url')->whereNotNull('year')->get($columns)
+                ->reject(fn (Movie $m) => isset($this->removedIds[$m->id]))
+                ->groupBy(fn (Movie $m) => $m->type.'|'.$m->title.'|'.$m->year)->filter(fn ($g) => $g->count() > 1);
+            foreach ($byTitle as $movies) {
+                $removed += $this->removeCopies($movies, $movies->sortBy($keepFirst)->first(), $dry, true);
+            }
+        }
+
+        return $removed;
+    }
+
+    private function removeCopies($movies, Movie $keep, bool $dry, bool $dedupe): int
+    {
+        $removed = 0;
+        foreach ($movies as $movie) {
+            if ($movie->is($keep) || ! $dedupe || $movie->is_published || isset($this->removedIds[$movie->id])) {
+                continue;
+            }
+            $this->removedIds[$movie->id] = true;
+            $this->line("{$movie->id}: duplicate of {$keep->id} ({$keep->title}) — removed");
+            $removed++;
+            if (! $dry) {
+                if ($movie->poster) {
+                    Storage::disk('public')->delete($movie->poster);
+                }
+                $movie->delete();
             }
         }
 

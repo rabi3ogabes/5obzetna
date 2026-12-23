@@ -251,6 +251,15 @@ class ContentImporter
             .$path.($query ? '?'.http_build_query($query) : '');
     }
 
+    /**
+     * The address a film or series is stored under: normalised, without its query string. A title
+     * page is identified by its path; "?page=2" only pages through its episodes or comments.
+     */
+    public static function titleUrl(string $url): string
+    {
+        return preg_replace('/\?.*$/', '', self::normalizeUrl($url));
+    }
+
     /** example.com and www.example.com are the same site. */
     public static function sameSite(string $a, string $b): bool
     {

@@ -111,7 +111,7 @@ class SiteCrawler
         $facts = $this->importer->extract($response['body'], $finalUrl);
         if ($facts['title'] && ($kind = $this->importer->titleKind($facts, $finalUrl))) {
             $facts['type'] = $kind;
-            if ($this->queueImport($run, ContentImporter::normalizeUrl($page->url), $facts)) {
+            if ($this->queueImport($run, ContentImporter::titleUrl($page->url), $facts)) {
                 $run->increment('titles_found');
                 $run->update(['message' => 'Found: '.Str::limit($facts['title'], 120)]);
             }
@@ -127,7 +127,11 @@ class SiteCrawler
     /** Hand a title page to the import job, unless it is already imported or waiting. */
     private function queueImport(CrawlRun $run, string $url, array $facts): bool
     {
-        if (Movie::query()->where('source_url', $url)->exists()
+        // The same film under another address: some sites list one title twice, under its English
+        // and its French name. Same Arabic title, type and year is taken as the same title.
+        $sameTitle = $facts['year'] && Movie::query()->where('type', $facts['type'])
+            ->where('title', mb_substr($facts['title'], 0, 250))->where('year', $facts['year'])->exists();
+        if ($sameTitle || Movie::query()->where('source_url', $url)->exists()
             || ImportLog::query()->where('url', $url)->whereIn('status', ['queued', 'processing'])->exists()) {
             return false;
         }
