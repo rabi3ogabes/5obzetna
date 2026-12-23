@@ -36,7 +36,8 @@ email/phone subscriber collection with newsletters, and a URL importer.
 - Import from URL: paste page links or a listing page, pick links, import as drafts
 - Website crawl: type a site's address and the crawler follows its sitemap, links, sub-links and
   sub-sub-links (depth and page limit you choose, one page a second, robots.txt obeyed), recognises film
-  and series pages (schema.org / Open Graph / address) and saves each as a draft, optionally with original
+  and series pages (schema.org / Open Graph / address) and saves each as a draft (bilingual titles split,
+  films and series filed into a category each), optionally with original
   Arabic text by Claude and a new AI poster; live progress, stop and resume (queue worker required)
 - **AI content** (✨ AI assistant on movie, page and category forms): Claude writes the
   description / page content, short summary, meta title, meta description and focus keyword
@@ -101,6 +102,12 @@ php artisan site:admin you@example.com   # (optional) create/reset another admin
 ```
 
 Optional demo content for local testing: `php artisan db:seed --class=DemoSeeder`.
+
+Tidy imported drafts (split "Latin name Arabic name" titles, file uncategorised films and series):
+
+```bash
+php artisan site:tidy-imports --movie-category="أفلام عربية" --series-category="مسلسلات تونسية" --dry-run
+```
 
 ### Background jobs and scheduler (production)
 

@@ -59,8 +59,8 @@ class ImportController extends Controller
             'site_url' => ['required', 'url', 'max:1000'],
             'max_depth' => ['required', 'integer', 'between:1,5'],
             'max_pages' => ['required', 'integer', 'between:20,10000'],
-            'categories' => ['nullable', 'array'],
-            'categories.*' => ['integer', 'exists:categories,id'],
+            'movie_category' => ['nullable', 'integer', 'exists:categories,id'],
+            'series_category' => ['nullable', 'integer', 'exists:categories,id'],
         ]);
 
         $aiText = $request->boolean('ai_text');
@@ -75,7 +75,9 @@ class ImportController extends Controller
 
         try {
             $run = $crawler->start($data['site_url'], (int) $data['max_depth'], (int) $data['max_pages'], [
-                'categories' => array_map('intval', $data['categories'] ?? []), 'ai_text' => $aiText, 'ai_image' => $aiImage,
+                'movie_category' => isset($data['movie_category']) ? (int) $data['movie_category'] : null,
+                'series_category' => isset($data['series_category']) ? (int) $data['series_category'] : null,
+                'ai_text' => $aiText, 'ai_image' => $aiImage,
             ], $request->user()->id);
         } catch (Throwable $e) {
             return back()->withInput()->withErrors(['site_url' => $e->getMessage()]);

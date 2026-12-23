@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Admin;
 
+use App\Jobs\CrawlSite;
 use App\Jobs\ImportCatalogItem;
 use App\Models\AiGeneration;
 use App\Models\Category;
@@ -10,6 +11,7 @@ use App\Models\ImportLog;
 use App\Models\Movie;
 use App\Models\User;
 use App\Services\Ai\ClaudeWriter;
+use App\Services\ContentImporter;
 use App\Services\SiteCrawler;
 use App\Support\AiSettings;
 use GuzzleHttp\Client as GuzzleClient;
@@ -18,6 +20,7 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
@@ -80,7 +83,7 @@ class CatalogImportTest extends TestCase
             "{$s}/movie/northern-wind" => $page(self::html('Northern Wind • شرش', ['/'], $movieLd('Northern Wind • شرش'))),
             "{$s}/movies" => $page(self::html('Films', ['/movie/from-listing', '/movies/drama', 'https://other.example/movie/x'])),
             "{$s}/movies/drama" => $page(self::html('Drama films')),
-            "{$s}/series/7-sbaya" => $page(self::html('7 Sbaya • سبع صبايا', ['/episode/1'], [], 'video.tv_show')),
+            "{$s}/series/7-sbaya" => $page(self::html('7 Sbaya سبع صبايا', ['/episode/1'], [], 'video.tv_show')),
             "{$s}/episode/1" => $page(self::html('Episode 1', [], ['@type' => 'TVEpisode', 'name' => 'Episode 1'])),
             "{$s}/movie/from-listing" => $page(self::html('From the listing', ['/movie/too-deep'], $movieLd('From the listing'))),
             "{$s}/movie/too-deep" => $page(self::html('Too deep', [], $movieLd('Too deep'))),
@@ -139,8 +142,10 @@ class CatalogImportTest extends TestCase
     public function test_crawl_follows_links_and_imports_only_film_and_series_pages(): void
     {
         $this->fakeSourceSite();
+        $films = Category::query()->create(['name' => 'أفلام عربية', 'slug' => 'arabic-films']);
+        $tvSeries = Category::query()->create(['name' => 'مسلسلات تونسية', 'slug' => 'tunisian-series']);
 
-        $this->crawl()->assertRedirect()->assertSessionHas('success');
+        $this->crawl(['movie_category' => $films->id, 'series_category' => $tvSeries->id])->assertRedirect()->assertSessionHas('success');
 
         $run = CrawlRun::query()->sole();
         $this->assertSame('finished', $run->status);
@@ -155,6 +160,9 @@ class CatalogImportTest extends TestCase
         $this->assertSame('series', $series->type);
         $this->assertSame('سبع صبايا', $series->title);
         $this->assertSame('7 Sbaya', $series->original_title);
+        $this->assertEquals([$tvSeries->id], $series->categories->pluck('id')->all());
+        $film = Movie::query()->where('source_url', self::SITE.'/movie/from-listing')->sole();
+        $this->assertEquals([$films->id], $film->categories->pluck('id')->all());
         $this->assertTrue(Movie::query()->where('is_published', true)->doesntExist());
 
         // Depth 2 stops before /movie/too-deep; robots.txt, files, other sites and mail links are never requested.
@@ -267,6 +275,66 @@ class CatalogImportTest extends TestCase
         // A cancelled title is left alone when its job comes up.
         $this->app->call([new ImportCatalogItem($log->id, [], false, false), 'handle']);
         $this->assertSame(0, Movie::query()->count());
+    }
+
+    public function test_bilingual_titles_are_split_into_title_and_original_title(): void
+    {
+        $cases = [
+            'Northern Wind • شرش' => ['شرش', 'Northern Wind'],
+            'شرش | Northern Wind' => ['شرش', 'Northern Wind'],
+            '7 Sbaya سبع صبايا' => ['سبع صبايا', '7 Sbaya'],
+            'Sahbek Rajel 3 صاحبك راجل' => ['صاحبك راجل 3', 'Sahbek Rajel 3'],
+            '13 Garibaldi Street 13 نهج غريبالدي' => ['13 نهج غريبالدي', '13 Garibaldi Street'],
+            "For Catherine's eyes من أجل عيون كاترين" => ['من أجل عيون كاترين', "For Catherine's eyes"],
+            'شرش' => ['شرش', null],
+            'Spider-Man 2' => ['Spider-Man 2', null],
+        ];
+        foreach ($cases as $title => $expected) {
+            $this->assertSame($expected, ContentImporter::splitTitle($title), $title);
+        }
+    }
+
+    public function test_jobs_carry_on_when_the_worker_was_stopped_mid_way(): void
+    {
+        Queue::fake();
+        $run = CrawlRun::create(['start_url' => self::SITE.'/', 'host' => '93.184.216.34', 'status' => 'running', 'max_pages' => 100, 'max_depth' => 3]);
+        $log = ImportLog::create(['url' => self::SITE.'/movie/x', 'status' => 'processing', 'user_id' => $this->admin->id]);
+
+        (new CrawlSite($run->id))->failed(new MaxAttemptsExceededException('worker stopped'));
+        (new ImportCatalogItem($log->id, [3], false, false, ['title' => 'X']))->failed(new MaxAttemptsExceededException('worker stopped'));
+
+        $this->assertSame('running', $run->fresh()->status);
+        Queue::assertPushed(CrawlSite::class, fn ($job) => $job->runId === $run->id);
+        $this->assertSame('queued', $log->fresh()->status);
+        Queue::assertPushed(ImportCatalogItem::class, fn ($job) => $job->logId === $log->id && $job->categoryIds === [3] && $job->facts === ['title' => 'X']);
+
+        // A real error still stops the crawl.
+        (new CrawlSite($run->id))->failed(new \RuntimeException('boom'));
+        $this->assertSame('failed', $run->fresh()->status);
+    }
+
+    public function test_tidy_command_splits_titles_and_files_drafts_by_type(): void
+    {
+        $films = Category::query()->firstOrCreate(['name' => 'أفلام عربية'], ['slug' => 'arabic-films']);
+        $tvSeries = Category::query()->firstOrCreate(['name' => 'مسلسلات تونسية'], ['slug' => 'tunisian-series']);
+        $series = Movie::query()->create(['type' => 'series', 'title' => '7 Sbaya سبع صبايا', 'slug' => 'a', 'source_url' => self::SITE.'/series/a']);
+        $film = Movie::query()->create(['type' => 'movie', 'title' => 'Sahbek Rajel 3 صاحبك راجل', 'slug' => 'b', 'source_url' => self::SITE.'/movie/b']);
+        $published = Movie::query()->create(['type' => 'movie', 'title' => 'Done Right صحيح', 'slug' => 'c', 'source_url' => self::SITE.'/movie/c', 'is_published' => true]);
+        $own = Movie::query()->create(['type' => 'movie', 'title' => 'Mine فيلمي', 'slug' => 'd']);
+
+        $this->artisan('site:tidy-imports', ['--series-category' => 'مسلسلات تونسية', '--movie-category' => (string) $films->id, '--dry-run' => true])->assertSuccessful();
+        $this->assertSame('7 Sbaya سبع صبايا', $series->fresh()->title);
+
+        $this->artisan('site:tidy-imports', ['--series-category' => 'مسلسلات تونسية', '--movie-category' => (string) $films->id])
+            ->expectsOutputToContain('Split 2 title(s) and filed 2 draft(s)')->assertSuccessful();
+
+        $this->assertSame(['سبع صبايا', '7 Sbaya'], [$series->fresh()->title, $series->fresh()->original_title]);
+        $this->assertSame('صاحبك راجل 3', $film->fresh()->title);
+        $this->assertEquals([$tvSeries->id], $series->categories()->pluck('categories.id')->all());
+        $this->assertEquals([$films->id], $film->categories()->pluck('categories.id')->all());
+        $this->assertSame('Done Right صحيح', $published->fresh()->title, 'Published titles are left alone');
+        $this->assertSame('Mine فيلمي', $own->fresh()->title, 'Titles not from an import are left alone');
+        $this->artisan('site:tidy-imports', ['--movie-category' => 'Nope'])->assertFailed();
     }
 
     public function test_single_page_import_takes_only_the_facts(): void

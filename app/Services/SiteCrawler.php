@@ -28,7 +28,7 @@ class SiteCrawler
 
     public function __construct(private ContentImporter $importer) {}
 
-    /** @param array{categories?: list<int>, ai_text?: bool, ai_image?: bool} $options */
+    /** @param array{movie_category?: ?int, series_category?: ?int, ai_text?: bool, ai_image?: bool} $options */
     public function start(string $url, int $maxDepth, int $maxPages, array $options, ?int $userId): CrawlRun
     {
         $url = ContentImporter::normalizeUrl($url);
@@ -135,7 +135,9 @@ class SiteCrawler
         $options = $run->options ?? [];
         $log = ImportLog::create(['url' => mb_substr($url, 0, 1000), 'status' => 'queued',
             'message' => 'Found by the crawl of '.$run->host.'.', 'user_id' => $run->user_id]);
-        ImportCatalogItem::dispatch($log->id, $options['categories'] ?? [], (bool) ($options['ai_text'] ?? false),
+        // Films and series can each go into their own category (e.g. "Arabic films", "Tunisian series").
+        $category = $options[$facts['type'] === 'series' ? 'series_category' : 'movie_category'] ?? null;
+        ImportCatalogItem::dispatch($log->id, $category ? [(int) $category] : [], (bool) ($options['ai_text'] ?? false),
             (bool) ($options['ai_image'] ?? false), $facts);
 
         return true;

@@ -61,7 +61,7 @@
         </div>
     </div>
     <details class="catalog-options">
-        <summary>Options for the imported drafts</summary>
+        <summary>Categories and AI options for the imported drafts</summary>
         <label class="check"><input type="checkbox" name="ai_text" value="1" @checked(old('ai_text')) @disabled(! $aiReady['text'])>
             Write original Arabic text with Claude <small class="muted">(description, excerpt and SEO fields — one Claude request per title)</small>
             @unless($aiReady['text'])<small class="key-state">— add your Claude key in <a href="{{ route('admin.ai.edit') }}">AI content</a></small>@endunless</label>
@@ -69,10 +69,18 @@
             Generate a new poster with AI <small class="muted">(one image per title)</small>
             @unless($aiReady['image'])<small class="key-state">— add your image provider key in <a href="{{ route('admin.ai.edit') }}">AI content</a></small>@endunless</label>
         <p class="small muted">Leave both unticked to bring in the facts only and work on each page's content yourself (the AI buttons on each movie's form still work).</p>
-        <p class="small">Also add every title to these categories:</p>
-        <div class="check-list">
-            @foreach($categories as $c)<label class="check"><input type="checkbox" name="categories[]" value="{{ $c->id }}"> {{ $c->name }}</label>@endforeach
+        <div class="row-2">
+            @foreach(['movie_category' => 'Put films into', 'series_category' => 'Put series into'] as $field => $label)
+                <div>
+                    <label for="{{ $field }}">{{ $label }}</label>
+                    <select name="{{ $field }}" id="{{ $field }}">
+                        <option value="">— no category —</option>
+                        @foreach($categories as $c)<option value="{{ $c->id }}" @selected((int) old($field) === $c->id)>{{ $c->name }}</option>@endforeach
+                    </select>
+                </div>
+            @endforeach
         </div>
+        <p class="small muted">A title whose genre matches one of your categories by name is also added to it.</p>
     </details>
     @if($crawl?->isRunning())<p class="small key-state">A crawl is running. Stop it before starting another.</p>@endif
 </form>
