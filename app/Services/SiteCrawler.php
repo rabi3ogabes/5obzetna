@@ -111,7 +111,7 @@ class SiteCrawler
         $facts = $this->importer->extract($response['body'], $finalUrl);
         if ($facts['title'] && ($kind = $this->importer->titleKind($facts, $finalUrl))) {
             $facts['type'] = $kind;
-            if ($this->queueImport($run, $page->url, $facts)) {
+            if ($this->queueImport($run, ContentImporter::normalizeUrl($page->url), $facts)) {
                 $run->increment('titles_found');
                 $run->update(['message' => 'Found: '.Str::limit($facts['title'], 120)]);
             }
