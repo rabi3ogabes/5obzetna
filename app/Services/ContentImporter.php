@@ -378,15 +378,8 @@ class ContentImporter
             // Strip " - SiteName" / " | SiteName" suffixes.
             $data['title'] = trim(preg_split('/\s+[|–—-]\s+(?=[^|–—-]+$)/u', html_entity_decode($data['title']))[0]);
         }
-        // "Northern Wind • شرش": keep the Arabic name as the title and the other as the original title.
-        if ($data['title'] && preg_match('/^(.+?)\s+[•·]\s+(.+)$/u', $data['title'], $m)) {
-            [$first, $second] = [trim($m[1]), trim($m[2])];
-            $arabic = fn (string $t) => (bool) preg_match('/\p{Arabic}/u', $t);
-            if ($arabic($second) && ! $arabic($first)) {
-                [$data['title'], $data['original_title']] = [$second, $first];
-            } elseif ($arabic($first) && ! $arabic($second)) {
-                [$data['title'], $data['original_title']] = [$first, $second];
-            }
+        if ($data['title']) {
+            [$data['title'], $data['original_title']] = self::splitTitle($data['title']);
         }
         if (! $data['year'] && preg_match('/\b(19[5-9]\d|20[0-4]\d)\b/', (string) $data['title'].' '.$data['description'], $m)) {
             $data['year'] = (int) $m[1];
@@ -400,6 +393,50 @@ class ContentImporter
         $data['genres'] = array_values(array_unique(array_filter(array_map('trim', $data['genres']))));
 
         return $data;
+    }
+
+    /**
+     * Split a title that carries both names into [Arabic title, other-language original title]:
+     * "Northern Wind • شرش" or, without a separator, "7 Sbaya سبع صبايا". A number at the end of the
+     * Latin name belongs to both ("Sahbek Rajel 3 صاحبك راجل" → "صاحبك راجل 3"), unless the Latin name
+     * also starts with it ("13 Garibaldi Street 13 نهج غريبالدي" → "13 نهج غريبالدي"). Titles in one
+     * language, or whose halves can't be told apart, are returned unchanged.
+     *
+     * @return array{0:string,1:?string}
+     */
+    public static function splitTitle(string $title): array
+    {
+        $title = trim(preg_replace('/\s+/u', ' ', $title));
+        $arabic = fn (string $t) => (bool) preg_match('/\p{Arabic}/u', $t);
+        $latin = fn (string $t) => (bool) preg_match('/[A-Za-z]/', $t);
+
+        if (preg_match('/^(.+?)\s+[•·|]\s+(.+)$/u', $title, $m)) {
+            [$first, $second] = [trim($m[1]), trim($m[2])];
+            if ($arabic($second) && ! $arabic($first)) {
+                return [$second, $first];
+            }
+            if ($arabic($first) && ! $arabic($second)) {
+                return [$first, $second];
+            }
+
+            return [$title, null];
+        }
+
+        // "Latin name Arabic name", with no separator.
+        if (preg_match('/^([^\p{Arabic}]*[A-Za-z][^\p{Arabic}]*?)\s+(\p{Arabic}.*)$/u', $title, $m) && ! $latin($m[2])) {
+            [$other, $ar] = [trim($m[1]), trim($m[2])];
+            if (preg_match('/^(.*\S)\s+(\d+)$/u', $other, $n)) {
+                if (preg_match('/^'.$n[2].'\b/', $n[1])) {
+                    [$other, $ar] = [$n[1], $n[2].' '.$ar];
+                } elseif (! preg_match('/\d/', $ar)) {
+                    $ar .= ' '.$n[2];
+                }
+            }
+
+            return [$ar, $other];
+        }
+
+        return [$title, null];
     }
 
     public function allowedByRobots(string $url): bool

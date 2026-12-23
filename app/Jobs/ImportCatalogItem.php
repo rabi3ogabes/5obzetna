@@ -18,6 +18,7 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -120,6 +121,15 @@ class ImportCatalogItem implements ShouldQueue
 
     public function failed(Throwable $e): void
     {
+        // The worker was stopped mid-import (a deploy or restart): try the title again.
+        if ($e instanceof MaxAttemptsExceededException) {
+            if (ImportLog::query()->whereKey($this->logId)->whereIn('status', ['queued', 'processing'])->update(['status' => 'queued'])) {
+                self::dispatch($this->logId, $this->categoryIds, $this->aiText, $this->aiImage, $this->facts);
+            }
+
+            return;
+        }
+
         ImportLog::query()->whereKey($this->logId)->update(['status' => 'failed', 'message' => Str::limit($e->getMessage(), 500)]);
     }
 
