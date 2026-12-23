@@ -244,8 +244,11 @@ class ContentImporter
         $query = array_filter(self::queryParams($url), fn ($k) => ! preg_match('/^(utm_|fbclid|gclid|ref$|share)/i', (string) $k), ARRAY_FILTER_USE_KEY);
         ksort($query);
 
+        // One spelling per path: sitemaps often list "/movie/فيلم" while links say "/movie/%D9%81…".
+        $path = implode('/', array_map(fn ($seg) => rawurlencode(rawurldecode($seg)), explode('/', $parts['path'] ?? '/')));
+
         return strtolower($parts['scheme'] ?? 'https').'://'.strtolower($parts['host']).(isset($parts['port']) ? ':'.$parts['port'] : '')
-            .($parts['path'] ?? '/').($query ? '?'.http_build_query($query) : '');
+            .$path.($query ? '?'.http_build_query($query) : '');
     }
 
     /** example.com and www.example.com are the same site. */
@@ -423,8 +426,8 @@ class ContentImporter
         }
 
         // "Latin name Arabic name", with no separator.
-        if (preg_match('/^([^\p{Arabic}]*[A-Za-z][^\p{Arabic}]*?)\s+(\p{Arabic}.*)$/u', $title, $m) && ! $latin($m[2])) {
-            [$other, $ar] = [trim($m[1]), trim($m[2])];
+        if (preg_match('/^([^\p{Arabic}]*[A-Za-z][^\p{Arabic}]*?)\s+[-–—:]?\s*(\p{Arabic}.*)$/u', $title, $m) && ! $latin($m[2])) {
+            [$other, $ar] = [trim($m[1], " \t-–—:"), trim($m[2])];
             if (preg_match('/^(.*\S)\s+(\d+)$/u', $other, $n)) {
                 if (preg_match('/^'.$n[2].'\b/', $n[1])) {
                     [$other, $ar] = [$n[1], $n[2].' '.$ar];

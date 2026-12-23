@@ -286,6 +286,7 @@ class CatalogImportTest extends TestCase
             'Sahbek Rajel 3 صاحبك راجل' => ['صاحبك راجل 3', 'Sahbek Rajel 3'],
             '13 Garibaldi Street 13 نهج غريبالدي' => ['13 نهج غريبالدي', '13 Garibaldi Street'],
             "For Catherine's eyes من أجل عيون كاترين" => ['من أجل عيون كاترين', "For Catherine's eyes"],
+            'Nefta Football Club -نادي نفطة لكرة القدم' => ['نادي نفطة لكرة القدم', 'Nefta Football Club'],
             'شرش' => ['شرش', null],
             'Spider-Man 2' => ['Spider-Man 2', null],
         ];
@@ -326,7 +327,7 @@ class CatalogImportTest extends TestCase
         $this->assertSame('7 Sbaya سبع صبايا', $series->fresh()->title);
 
         $this->artisan('site:tidy-imports', ['--series-category' => 'مسلسلات تونسية', '--movie-category' => (string) $films->id])
-            ->expectsOutputToContain('Split 2 title(s) and filed 2 draft(s)')->assertSuccessful();
+            ->expectsOutputToContain('split 2 title(s) and filed 2 draft(s)')->assertSuccessful();
 
         $this->assertSame(['سبع صبايا', '7 Sbaya'], [$series->fresh()->title, $series->fresh()->original_title]);
         $this->assertSame('صاحبك راجل 3', $film->fresh()->title);
@@ -335,6 +336,48 @@ class CatalogImportTest extends TestCase
         $this->assertSame('Done Right صحيح', $published->fresh()->title, 'Published titles are left alone');
         $this->assertSame('Mine فيلمي', $own->fresh()->title, 'Titles not from an import are left alone');
         $this->artisan('site:tidy-imports', ['--movie-category' => 'Nope'])->assertFailed();
+    }
+
+    public function test_one_page_under_two_spellings_of_its_address_is_imported_once(): void
+    {
+        $s = self::SITE;
+        $encoded = '/movie/fawfaa-%D9%81%D9%88%D9%81%D8%B9%D8%A9';
+        $this->assertSame($s.$encoded, ContentImporter::normalizeUrl($s.'/movie/fawfaa-فوفعة'));
+        $this->assertSame($s.$encoded, ContentImporter::normalizeUrl($s.$encoded.'#top'));
+
+        // The sitemap lists the Arabic address as text; the home page links to it percent-encoded.
+        Http::fake([
+            "{$s}/robots.txt" => Http::response("User-agent: *\nSitemap: {$s}/sitemap.xml", 200, ['Content-Type' => 'text/plain']),
+            "{$s}/sitemap.xml" => Http::response("<?xml version=\"1.0\"?><urlset><url><loc>{$s}/movie/fawfaa-فوفعة</loc></url></urlset>", 200, ['Content-Type' => 'application/xml']),
+            "{$s}{$encoded}" => Http::response(self::html('fawfaa فوفعة', [], ['@type' => 'Movie', 'name' => 'fawfaa فوفعة']), 200, ['Content-Type' => 'text/html']),
+            "{$s}/" => Http::response(self::html('Home', [$encoded, '/movie/fawfaa-فوفعة']), 200, ['Content-Type' => 'text/html']),
+            '*' => Http::response('not found', 404),
+        ]);
+
+        $this->crawl()->assertRedirect();
+
+        $this->assertSame(1, Movie::query()->count());
+        $this->assertSame($s.$encoded, Movie::query()->sole()->source_url);
+        $this->assertSame(1, CrawlRun::query()->sole()->titles_found);
+    }
+
+    public function test_tidy_command_removes_drafts_imported_twice(): void
+    {
+        $raw = self::SITE.'/movie/jad-جاد';
+        $encoded = ContentImporter::normalizeUrl($raw);
+        $first = Movie::query()->create(['type' => 'movie', 'title' => 'جاد', 'slug' => 'jad', 'source_url' => $encoded]);
+        $copy = Movie::query()->create(['type' => 'movie', 'title' => 'جاد', 'slug' => 'jad-2', 'source_url' => $raw]);
+        $other = Movie::query()->create(['type' => 'movie', 'title' => 'غيبوبة', 'slug' => 'g', 'source_url' => self::SITE.'/movie/غيبوبة']);
+        $copy->forceFill(['updated_at' => now()->subHour()])->saveQuietly();
+
+        $this->artisan('site:tidy-imports')->assertSuccessful();
+        $this->assertSame(3, Movie::query()->count(), 'Without --dedupe nothing is deleted');
+
+        $this->artisan('site:tidy-imports', ['--dedupe' => true])->expectsOutputToContain('Removed 1 duplicate draft(s)')->assertSuccessful();
+
+        $this->assertModelExists($first);
+        $this->assertModelMissing($copy);
+        $this->assertSame(ContentImporter::normalizeUrl(self::SITE.'/movie/غيبوبة'), $other->fresh()->source_url, 'Addresses are stored in one spelling');
     }
 
     public function test_single_page_import_takes_only_the_facts(): void
