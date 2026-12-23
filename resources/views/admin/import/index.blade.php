@@ -35,6 +35,33 @@
 </div>
 @endif
 
+@if($drafts['no_text'] || $drafts['no_poster'] || $drafts['writing'])
+<form method="post" action="{{ route('admin.import.ai-fill') }}" class="panel">
+    @csrf
+    <h2>Write the drafts with AI <small>original text and a new poster for each unpublished draft</small></h2>
+    <div class="stats">
+        <div class="stat"><span class="stat-label">Drafts without text</span><span class="stat-value">{{ number_format($drafts['no_text']) }}</span></div>
+        <div class="stat"><span class="stat-label">Drafts without a poster</span><span class="stat-value">{{ number_format($drafts['no_poster']) }}</span></div>
+        <div class="stat"><span class="stat-label">Being written now</span><span class="stat-value">{{ number_format($drafts['writing']) }}</span></div>
+    </div>
+    <label class="check"><input type="checkbox" name="ai_text" value="1" @checked($aiReady['text']) @disabled(! $aiReady['text'])>
+        Description, summary and SEO fields, written by Claude from the facts only
+        @unless($aiReady['text'])<small class="key-state">— add your Claude key in <a href="{{ route('admin.ai.edit') }}">AI content</a></small>@endunless</label>
+    <label class="check"><input type="checkbox" name="ai_image" value="1" @checked($aiReady['image']) @disabled(! $aiReady['image'])>
+        A new poster drawn by the image provider
+        @unless($aiReady['image'])<small class="key-state">— add your image provider key in <a href="{{ route('admin.ai.edit') }}">AI content</a></small>@endunless</label>
+    <label>How many drafts
+        <select name="limit">
+            <option value="5">5 — try it first</option>
+            <option value="25">25</option>
+            <option value="100">100</option>
+            <option value="2000">All of them</option>
+        </select></label>
+    <p class="small muted">Each draft costs one Claude request and one image on your accounts. Drafts that already have text or a poster are skipped, and nothing is published: review each draft before you publish it.</p>
+    <button class="btn btn-primary" type="submit" @disabled(! $aiReady['text'] && ! $aiReady['image'])>Write with AI</button>
+</form>
+@endif
+
 <form method="post" action="{{ route('admin.import.crawl') }}" class="panel">
     @csrf
     <h2>Crawl a website <small>find and import every film and series page</small></h2>
