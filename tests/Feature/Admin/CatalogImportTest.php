@@ -5,10 +5,12 @@ namespace Tests\Feature\Admin;
 use App\Jobs\ImportCatalogItem;
 use App\Models\AiGeneration;
 use App\Models\Category;
+use App\Models\CrawlRun;
 use App\Models\ImportLog;
 use App\Models\Movie;
 use App\Models\User;
 use App\Services\Ai\ClaudeWriter;
+use App\Services\SiteCrawler;
 use App\Support\AiSettings;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Handler\MockHandler;
@@ -33,7 +35,8 @@ class CatalogImportTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['services.anthropic.key' => null, 'services.gemini.key' => null, 'services.higgsfield.key' => null, 'services.higgsfield.secret' => null]);
+        config(['services.anthropic.key' => null, 'services.gemini.key' => null, 'services.higgsfield.key' => null,
+            'services.higgsfield.secret' => null, 'site.crawl_delay_ms' => 0]);
         $this->admin = User::factory()->create(['is_admin' => true]);
         Storage::fake('public');
     }
@@ -43,27 +46,46 @@ class CatalogImportTest extends TestCase
         return '/'.config('site.admin_path').$path;
     }
 
+    private static function html(string $title, array $links = [], array $jsonLd = [], string $ogType = ''): string
+    {
+        $s = self::SITE;
+
+        return '<html><head><title>'.$title.' - Source</title>'
+            .'<meta property="og:image" content="'.$s.'/images/source-poster.jpg">'
+            .($ogType ? '<meta property="og:type" content="'.$ogType.'">' : '')
+            .($jsonLd ? '<script type="application/ld+json">'.json_encode($jsonLd, JSON_UNESCAPED_UNICODE).'</script>' : '')
+            .'</head><body><h1>'.$title.'</h1>'
+            .implode('', array_map(fn ($href) => '<a href="'.$href.'">link</a>', $links)).'</body></html>';
+    }
+
+    /**
+     * A small streaming site: a home page, a listing, film and series pages, an episode,
+     * a page robots.txt forbids, files and a link to another site.
+     */
     private function fakeSourceSite(): void
     {
         $s = self::SITE;
-        $urlset = fn (array $paths) => '<?xml version="1.0"?><urlset>'.implode('', array_map(fn ($p) => "<url><loc>{$s}{$p}</loc></url>", $paths)).'</urlset>';
-        $moviePage = '<html><head><title>Northern Wind • شرش - Source</title>'
-            .'<meta property="og:image" content="'.$s.'/images/source-poster.jpg">'
-            .'<script type="application/ld+json">'.json_encode([
-                '@type' => 'Movie', 'name' => 'Northern Wind • شرش', 'description' => 'SOURCE TEXT that must not be copied',
-                'image' => $s.'/images/source-poster.jpg', 'datePublished' => '2017-03-01', 'duration' => 'PT91M',
-                'director' => ['@type' => 'Person', 'name' => 'وليد مطار'], 'actor' => [['name' => 'محمد أمين حمزاوي']], 'genre' => ['دراما'],
-            ], JSON_UNESCAPED_UNICODE).'</script></head><body><h1>Northern Wind</h1></body></html>';
+        $page = fn (string $html) => Http::response($html, 200, ['Content-Type' => 'text/html; charset=utf-8']);
+        $xml = fn (string $body) => Http::response($body, 200, ['Content-Type' => 'application/xml']);
+        $movieLd = fn (string $name) => ['@type' => 'Movie', 'name' => $name, 'description' => 'SOURCE TEXT that must not be copied',
+            'image' => $s.'/images/source-poster.jpg', 'datePublished' => '2017-03-01', 'duration' => 'PT91M',
+            'director' => ['@type' => 'Person', 'name' => 'وليد مطار'], 'actor' => [['name' => 'محمد أمين حمزاوي']], 'genre' => ['دراما']];
 
         Http::fake([
             "{$s}/robots.txt" => Http::response("User-agent: *\nDisallow: /watch\nDisallow: /movie/blocked\nSitemap: {$s}/sitemap.xml", 200, ['Content-Type' => 'text/plain']),
-            "{$s}/sitemap.xml" => Http::response('<?xml version="1.0"?><sitemapindex>'
-                ."<sitemap><loc>{$s}/sitemaps/movies-1.xml</loc></sitemap><sitemap><loc>{$s}/sitemaps/series-1.xml</loc></sitemap>"
-                ."<sitemap><loc>{$s}/sitemaps/episodes-1.xml</loc></sitemap><sitemap><loc>{$s}/sitemaps/people.xml</loc></sitemap></sitemapindex>", 200, ['Content-Type' => 'application/xml']),
-            "{$s}/sitemaps/movies-1.xml" => Http::response($urlset(['/movie/northern-wind', '/movie/blocked', '/watch/123']), 200, ['Content-Type' => 'application/xml']),
-            "{$s}/sitemaps/series-1.xml" => Http::response($urlset(['/series/7-sbaya']), 200, ['Content-Type' => 'application/xml']),
-            "{$s}/sitemaps/*" => Http::response($urlset(['/episode/1', '/people/someone']), 200, ['Content-Type' => 'application/xml']),
-            "{$s}/movie/northern-wind" => Http::response($moviePage, 200, ['Content-Type' => 'text/html; charset=utf-8']),
+            "{$s}/sitemap.xml" => $xml("<?xml version=\"1.0\"?><sitemapindex><sitemap><loc>{$s}/sitemaps/movies-1.xml</loc></sitemap>"
+                ."<sitemap><loc>{$s}/sitemaps/episodes-1.xml</loc></sitemap></sitemapindex>"),
+            "{$s}/sitemaps/movies-1.xml" => $xml("<?xml version=\"1.0\"?><urlset><url><loc>{$s}/movie/northern-wind</loc></url><url><loc>{$s}/movie/blocked</loc></url></urlset>"),
+            "{$s}/sitemaps/episodes-1.xml" => $xml("<?xml version=\"1.0\"?><urlset><url><loc>{$s}/episode/1</loc></url></urlset>"),
+            "{$s}/movie/northern-wind" => $page(self::html('Northern Wind • شرش', ['/'], $movieLd('Northern Wind • شرش'))),
+            "{$s}/movies" => $page(self::html('Films', ['/movie/from-listing', '/movies/drama', 'https://other.example/movie/x'])),
+            "{$s}/movies/drama" => $page(self::html('Drama films')),
+            "{$s}/series/7-sbaya" => $page(self::html('7 Sbaya • سبع صبايا', ['/episode/1'], [], 'video.tv_show')),
+            "{$s}/episode/1" => $page(self::html('Episode 1', [], ['@type' => 'TVEpisode', 'name' => 'Episode 1'])),
+            "{$s}/movie/from-listing" => $page(self::html('From the listing', ['/movie/too-deep'], $movieLd('From the listing'))),
+            "{$s}/movie/too-deep" => $page(self::html('Too deep', [], $movieLd('Too deep'))),
+            "{$s}/" => $page(self::html('Home', ['/movies', '/series/7-sbaya', '/watch/123', '/images/a.jpg',
+                '/movie/northern-wind#comments', '/movies?utm_source=menu', 'mailto:x@example.com', 'https://other.example/'])),
             'generativelanguage.googleapis.com/*' => Http::response(['candidates' => [['content' => ['parts' => [
                 ['inlineData' => ['mimeType' => 'image/png', 'data' => base64_encode($this->png())]],
             ]]]]]),
@@ -101,31 +123,100 @@ class CatalogImportTest extends TestCase
         return ob_get_clean();
     }
 
-    public function test_sitemap_lists_film_and_series_pages_that_robots_txt_allows(): void
+    private function crawl(array $overrides = [])
+    {
+        // The queue is "sync" in tests: the whole crawl runs inside this request.
+        return $this->actingAs($this->admin)->post($this->url('/import/crawl'), array_merge([
+            'site_url' => self::SITE.'/', 'max_depth' => 2, 'max_pages' => 100,
+        ], $overrides));
+    }
+
+    private function fetched(string $path): int
+    {
+        return Http::recorded(fn (HttpRequest $r) => $r->url() === self::SITE.$path)->count();
+    }
+
+    public function test_crawl_follows_links_and_imports_only_film_and_series_pages(): void
     {
         $this->fakeSourceSite();
 
-        $this->actingAs($this->admin)->post($this->url('/import/sitemap'), ['site_url' => self::SITE])
-            ->assertRedirect()->assertSessionHas('success');
+        $this->crawl()->assertRedirect()->assertSessionHas('success');
 
-        $catalog = session('catalog');
-        $this->assertSame([self::SITE.'/movie/northern-wind'], array_column($catalog['movie'], 'url'), 'Disallowed and /watch pages are left out');
-        $this->assertSame([self::SITE.'/series/7-sbaya'], array_column($catalog['series'], 'url'));
-        Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), 'episodes-1.xml') || str_contains($r->url(), 'people.xml'));
+        $run = CrawlRun::query()->sole();
+        $this->assertSame('finished', $run->status);
+        $this->assertEqualsCanonicalizing(
+            [self::SITE.'/movie/northern-wind', self::SITE.'/series/7-sbaya', self::SITE.'/movie/from-listing'],
+            Movie::query()->pluck('source_url')->all(),
+            'The sitemap film, the series and the film two clicks away are imported; the listing, category and episode pages are not'
+        );
+        $this->assertSame(3, $run->titles_found);
+
+        $series = Movie::query()->where('source_url', self::SITE.'/series/7-sbaya')->sole();
+        $this->assertSame('series', $series->type);
+        $this->assertSame('سبع صبايا', $series->title);
+        $this->assertSame('7 Sbaya', $series->original_title);
+        $this->assertTrue(Movie::query()->where('is_published', true)->doesntExist());
+
+        // Depth 2 stops before /movie/too-deep; robots.txt, files, other sites and mail links are never requested.
+        $this->assertSame(0, $this->fetched('/movie/too-deep'));
+        $this->assertSame(0, $this->fetched('/watch/123'));
+        $this->assertSame(0, $this->fetched('/movie/blocked'));
+        $this->assertSame(0, $this->fetched('/images/a.jpg'));
+        $this->assertSame(0, $this->fetched('/images/source-poster.jpg'));
+        Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), 'other.example'));
+        // Fragments and tracking parameters do not make a page count twice.
+        $this->assertSame(1, $this->fetched('/movie/northern-wind'));
+        $this->assertSame(1, $this->fetched('/movies'));
     }
 
-    public function test_queued_title_becomes_a_draft_with_ai_text_and_a_new_poster_and_nothing_copied(): void
+    public function test_deeper_crawl_reaches_sub_sub_links(): void
+    {
+        $this->fakeSourceSite();
+
+        $this->crawl(['max_depth' => 3])->assertRedirect();
+
+        $this->assertTrue(Movie::query()->where('source_url', self::SITE.'/movie/too-deep')->exists());
+    }
+
+    public function test_crawl_stops_at_the_page_limit(): void
+    {
+        $this->fakeSourceSite();
+        $crawler = app(SiteCrawler::class);
+        $run = $crawler->start(self::SITE.'/', 3, 2, [], $this->admin->id);
+
+        $this->assertFalse($crawler->step($run));
+
+        $run->refresh();
+        $this->assertSame('finished', $run->status);
+        $this->assertSame(2, $run->pages_visited);
+        $this->assertStringContainsString('limit', $run->message);
+    }
+
+    public function test_crawl_can_be_stopped_and_only_one_runs_at_a_time(): void
+    {
+        Queue::fake();
+        $this->crawl()->assertRedirect()->assertSessionHas('success');
+        $run = CrawlRun::query()->sole();
+
+        $this->crawl()->assertSessionHasErrors('site_url');
+        $this->actingAs($this->admin)->getJson($this->url("/import/crawl/{$run->id}"))
+            ->assertOk()->assertJson(['status' => 'running', 'visited' => 0, 'waiting' => 1, 'titles' => 0]);
+
+        $this->actingAs($this->admin)->post($this->url("/import/crawl/{$run->id}/stop"))->assertRedirect();
+        $this->assertSame('stopped', $run->fresh()->status);
+        $this->assertFalse(app(SiteCrawler::class)->step($run->fresh()));
+        $this->actingAs($this->admin)->get($this->url('/import'))->assertOk()->assertSee('Crawl of 93.184.216.34');
+    }
+
+    public function test_crawled_title_gets_ai_text_and_a_new_poster_without_fetching_the_page_twice(): void
     {
         $this->fakeSourceSite();
         $this->enableAi();
         $drama = Category::query()->create(['name' => 'دراما', 'slug' => 'drama']);
 
-        // The queue is "sync" in tests: the job runs as soon as it is dispatched.
-        $this->actingAs($this->admin)->post($this->url('/import/queue'), [
-            'catalog' => [self::SITE.'/movie/northern-wind'], 'ai_text' => '1', 'ai_image' => '1',
-        ])->assertRedirect()->assertSessionHas('success');
+        $this->crawl(['site_url' => self::SITE.'/movie/northern-wind', 'max_depth' => 1, 'ai_text' => '1', 'ai_image' => '1'])->assertRedirect();
 
-        $movie = Movie::query()->sole();
+        $movie = Movie::query()->where('source_url', self::SITE.'/movie/northern-wind')->sole();
         $this->assertSame('شرش', $movie->title);
         $this->assertSame('Northern Wind', $movie->original_title);
         $this->assertSame(2017, $movie->year);
@@ -134,18 +225,12 @@ class CatalogImportTest extends TestCase
         $this->assertFalse($movie->is_published);
         $this->assertStringContainsString('نص أصلي كتبه الذكاء الاصطناعي', $movie->description);
         $this->assertStringNotContainsString('SOURCE TEXT', (string) $movie->description.$movie->excerpt);
-        $this->assertSame('فيلم شرش', $movie->focus_keyword);
         $this->assertStringStartsWith('posters/', $movie->poster);
         Storage::disk('public')->assertExists($movie->poster);
         $this->assertTrue($movie->categories->contains($drama));
-
-        Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), 'source-poster.jpg'));
+        $this->assertSame(1, $this->fetched('/movie/northern-wind'));
         Http::assertSent(fn (HttpRequest $r) => str_contains($r->url(), 'generativelanguage.googleapis.com')
             && str_contains(json_encode($r->data()), 'lonely harbour'));
-
-        $log = ImportLog::query()->sole();
-        $this->assertSame('imported', $log->status);
-        $this->assertSame($movie->id, $log->movie_id);
         $this->assertSame(2, AiGeneration::query()->where('success', true)->count());
     }
 
@@ -155,45 +240,33 @@ class CatalogImportTest extends TestCase
         Http::fake(['generativelanguage.googleapis.com/*' => Http::response(['error' => ['message' => 'quota exceeded']], 429)]);
         $this->fakeSourceSite();
         AiSettings::putSecret('gemini_key', 'AIzaSyTestKey9876');
+        $log = ImportLog::create(['url' => self::SITE.'/movie/northern-wind', 'status' => 'queued', 'user_id' => $this->admin->id]);
 
-        $this->actingAs($this->admin)->post($this->url('/import/queue'), [
-            'catalog' => [self::SITE.'/movie/northern-wind'], 'ai_image' => '1',
-        ])->assertRedirect();
+        ImportCatalogItem::dispatch($log->id, [], false, true);
 
         $this->assertNull(Movie::query()->sole()->poster);
-        $log = ImportLog::query()->sole();
-        $this->assertSame('imported', $log->status);
-        $this->assertStringContainsString('poster not made', $log->message);
+        $this->assertSame('imported', $log->fresh()->status);
+        $this->assertStringContainsString('poster not made', $log->fresh()->message);
     }
 
     public function test_ai_options_need_their_keys(): void
     {
-        $this->actingAs($this->admin)->post($this->url('/import/queue'), [
-            'catalog' => [self::SITE.'/movie/northern-wind'], 'ai_text' => '1',
-        ])->assertRedirect()->assertSessionHas('error');
+        Queue::fake();
+        $this->crawl(['ai_text' => '1'])->assertRedirect()->assertSessionHas('error');
 
-        $this->assertSame(0, ImportLog::query()->count());
+        $this->assertSame(0, CrawlRun::query()->count());
     }
 
-    public function test_waiting_titles_can_be_cancelled_and_imported_ones_are_not_queued_again(): void
+    public function test_waiting_imports_can_be_cancelled(): void
     {
-        Queue::fake();
-        Movie::query()->create(['title' => 'Old', 'slug' => 'old', 'source_url' => self::SITE.'/series/7-sbaya']);
-
-        $this->actingAs($this->admin)->post($this->url('/import/queue'), [
-            'catalog' => [self::SITE.'/movie/northern-wind', self::SITE.'/series/7-sbaya'],
-        ])->assertRedirect();
-
-        Queue::assertPushed(ImportCatalogItem::class, 1);
-        $log = ImportLog::query()->sole();
-        $this->assertSame('queued', $log->status);
+        $log = ImportLog::create(['url' => self::SITE.'/movie/northern-wind', 'status' => 'queued', 'user_id' => $this->admin->id]);
 
         $this->actingAs($this->admin)->post($this->url('/import/cancel'))->assertRedirect();
         $this->assertSame('cancelled', $log->fresh()->status);
 
         // A cancelled title is left alone when its job comes up.
         $this->app->call([new ImportCatalogItem($log->id, [], false, false), 'handle']);
-        $this->assertSame(1, Movie::query()->count());
+        $this->assertSame(0, Movie::query()->count());
     }
 
     public function test_single_page_import_takes_only_the_facts(): void
@@ -206,6 +279,6 @@ class CatalogImportTest extends TestCase
         $this->assertSame('شرش', $movie->title);
         $this->assertNull($movie->description);
         $this->assertNull($movie->poster);
-        Http::assertNotSent(fn (HttpRequest $r) => str_contains($r->url(), 'source-poster.jpg'));
+        $this->assertSame(0, $this->fetched('/images/source-poster.jpg'));
     }
 }

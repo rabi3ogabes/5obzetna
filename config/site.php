@@ -10,6 +10,9 @@ return [
 
     'admin_locale' => env('ADMIN_LOCALE', 'en'),
 
+    // Pause between two page requests of the site crawler (Admin → Import), to be polite to the source site.
+    'crawl_delay_ms' => (int) env('CRAWL_DELAY_MS', 1000),
+
     // Items per page on listing pages.
     'per_page' => 24,
 ];

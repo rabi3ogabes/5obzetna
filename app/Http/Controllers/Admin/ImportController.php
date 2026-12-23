@@ -3,11 +3,12 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Jobs\ImportCatalogItem;
+use App\Jobs\CrawlSite;
 use App\Models\Category;
+use App\Models\CrawlRun;
 use App\Models\ImportLog;
-use App\Models\Movie;
 use App\Services\ContentImporter;
+use App\Services\SiteCrawler;
 use App\Support\AiSettings;
 use App\Support\SafeHttp;
 use Illuminate\Http\Request;
@@ -22,8 +23,7 @@ class ImportController extends Controller
             'categories' => Category::query()->active()->get(),
             'links' => session('discovered', []),
             'listingUrl' => session('listing_url'),
-            'catalog' => session('catalog'),
-            'catalogUrl' => session('catalog_url'),
+            'crawl' => CrawlRun::query()->latest('id')->first(),
             'pending' => ImportLog::query()->whereIn('status', ['queued', 'processing'])->count(),
             'aiReady' => [
                 'text' => AiSettings::enabled('ai_text_enabled') && AiSettings::secretSource('claude_key') !== null,
@@ -49,79 +49,69 @@ class ImportController extends Controller
             ->with('success', count($links).' links found. Select the ones to import.');
     }
 
-    /** Catalogue import, step 1: list the movie and series pages in a site's sitemap. */
-    public function sitemap(Request $request, ContentImporter $importer)
-    {
-        $url = $request->validate(['site_url' => ['required', 'url', 'max:1000']])['site_url'];
-
-        try {
-            SafeHttp::assertPublicUrl($url);
-            @set_time_limit(180);
-            $catalog = $importer->discoverSitemap($url);
-        } catch (Throwable $e) {
-            return back()->withInput()->withErrors(['site_url' => $e->getMessage()]);
-        }
-
-        $total = count($catalog['movie']) + count($catalog['series']);
-
-        return redirect()->route('admin.import.index')
-            ->with('catalog', $catalog)->with('catalog_url', $url)
-            ->with($total ? 'success' : 'error', $total
-                ? "Found {$total} titles in {$catalog['sitemaps']} sitemap(s): ".count($catalog['movie']).' films and '.count($catalog['series']).' series. Tick the ones to import.'
-                : 'No film or series pages were found in this site\'s sitemap.');
-    }
-
     /**
-     * Catalogue import, step 2: queue the ticked titles. The queue worker imports them one by one
-     * in the background, a few seconds apart, so neither the source site nor the AI providers are flooded.
+     * Crawl a whole website: visit its pages and their links, find the film and series pages and
+     * import each one as a draft. The crawl runs in the background in batches (CrawlSite).
      */
-    public function queue(Request $request)
+    public function crawl(Request $request, SiteCrawler $crawler)
     {
         $data = $request->validate([
-            'catalog' => ['required', 'array', 'min:1', 'max:300'],
-            'catalog.*' => ['url', 'max:1000'],
+            'site_url' => ['required', 'url', 'max:1000'],
+            'max_depth' => ['required', 'integer', 'between:1,5'],
+            'max_pages' => ['required', 'integer', 'between:20,10000'],
             'categories' => ['nullable', 'array'],
             'categories.*' => ['integer', 'exists:categories,id'],
-        ], ['catalog.required' => 'Tick at least one title.', 'catalog.max' => 'Queue at most 300 titles at a time.']);
+        ]);
 
         $aiText = $request->boolean('ai_text');
         $aiImage = $request->boolean('ai_image');
         if ($aiText && AiSettings::secretSource('claude_key') === null) {
-            return back()->with('error', 'Add your Claude API key in AI content first, or untick "Write original text with Claude".');
+            return back()->withInput()->with('error', 'Add your Claude API key in AI content first, or untick "Write original text with Claude".');
         }
         $keyName = AiSettings::get('ai_image_provider') === 'higgsfield' ? 'higgsfield_key' : 'gemini_key';
         if ($aiImage && AiSettings::secretSource($keyName) === null) {
-            return back()->with('error', 'Add your image provider key in AI content first, or untick "Generate a new poster".');
+            return back()->withInput()->with('error', 'Add your image provider key in AI content first, or untick "Generate a new poster".');
         }
 
-        $urls = collect($data['catalog'])->map(fn ($u) => trim($u))->unique();
-        $done = Movie::query()->whereIn('source_url', $urls)->pluck('source_url')
-            ->merge(ImportLog::query()->whereIn('url', $urls)->whereIn('status', ['queued', 'processing'])->pluck('url'))
-            ->flip();
+        try {
+            $run = $crawler->start($data['site_url'], (int) $data['max_depth'], (int) $data['max_pages'], [
+                'categories' => array_map('intval', $data['categories'] ?? []), 'ai_text' => $aiText, 'ai_image' => $aiImage,
+            ], $request->user()->id);
+        } catch (Throwable $e) {
+            return back()->withInput()->withErrors(['site_url' => $e->getMessage()]);
+        }
+        CrawlSite::dispatch($run->id);
 
-        // AI work takes a while per title; plain imports only need to be polite to the source site.
-        $spacing = $aiText || $aiImage ? 20 : 5;
-        $queued = 0;
-        foreach ($urls as $url) {
-            if ($done->has($url)) {
-                continue;
-            }
-            try {
-                SafeHttp::assertPublicUrl($url);
-            } catch (Throwable) {
-                continue;
-            }
-            $log = ImportLog::create(['url' => $url, 'status' => 'queued', 'message' => 'Waiting in the import queue.', 'user_id' => $request->user()->id]);
-            ImportCatalogItem::dispatch($log->id, array_map('intval', $data['categories'] ?? []), $aiText, $aiImage)
-                ->delay(now()->addSeconds($queued * $spacing));
-            $queued++;
+        return redirect()->route('admin.import.index')->with('success',
+            "Crawling {$run->host}. Film and series pages are saved as drafts as they are found; this page shows the progress.");
+    }
+
+    /** Live progress of a crawl, read by the import page every few seconds. */
+    public function crawlStatus(CrawlRun $run)
+    {
+        return response()->json($run->progress() + [
+            'pending_imports' => ImportLog::query()->whereIn('status', ['queued', 'processing'])->count(),
+        ]);
+    }
+
+    public function crawlStop(CrawlRun $run)
+    {
+        if ($run->isRunning()) {
+            $run->update(['status' => 'stopped', 'message' => 'Stopped by '.auth()->user()->name.'.', 'finished_at' => now()]);
         }
 
-        $minutes = max(1, (int) ceil($queued * ($aiText || $aiImage ? 60 : $spacing) / 60));
+        return back()->with('success', 'The crawl is stopped. Titles already found keep importing; cancel them below if you want.');
+    }
 
-        return redirect()->route('admin.import.index')->with('success', $queued
-            ? "Queued {$queued} title(s). They are imported in the background as drafts — roughly {$minutes} minute(s) in all. Refresh this page to follow the progress."
-            : 'Nothing to queue: the ticked titles are already imported or waiting.');
+    /** Start the batches again after the queue worker stopped mid-crawl (e.g. a deploy). */
+    public function crawlResume(CrawlRun $run)
+    {
+        if ($run->isRunning()) {
+            $run->touch();
+            CrawlSite::dispatch($run->id);
+        }
+
+        return back()->with('success', 'The crawl continues where it stopped.');
     }
 
     /** Stop the titles that have not started yet. */

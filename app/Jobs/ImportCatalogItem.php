@@ -38,12 +38,16 @@ class ImportCatalogItem implements ShouldQueue
 
     public int $tries = 1;
 
-    /** @param list<int> $categoryIds */
+    /**
+     * @param  list<int>  $categoryIds
+     * @param  array<string,mixed>|null  $facts  already read by the crawler, so the page is not fetched twice
+     */
     public function __construct(
         public int $logId,
         public array $categoryIds = [],
         public bool $aiText = true,
         public bool $aiImage = true,
+        public ?array $facts = null,
     ) {}
 
     public function handle(ContentImporter $importer, ClaudeWriter $claude, SeoAuditService $seo): void
@@ -61,7 +65,7 @@ class ImportCatalogItem implements ShouldQueue
         }
 
         try {
-            $facts = $importer->fetchFacts($log->url);
+            $facts = $this->facts ?? $importer->fetchFacts($log->url);
         } catch (RobotsBlocked $e) {
             $log->update(['status' => 'skipped', 'message' => $e->getMessage()]);
 
