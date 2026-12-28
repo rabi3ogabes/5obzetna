@@ -1,4 +1,4 @@
-<div class="player" id="player">
+<div class="player" id="{{ $playerId ?? 'player' }}">
     @if($video && $video->kind === 'iframe')
         <iframe src="{{ $video->url }}" title="{{ $title }}" loading="lazy"
                 allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen
@@ -13,7 +13,11 @@
             @if($poster)<img src="{{ $poster }}" alt="" aria-hidden="true">@endif
             <div>
                 <p>{{ __('This video is not available yet.') }}</p>
-                <a class="btn btn-primary btn-sm" href="{{ route('contact', ['type' => 'report']) }}">{{ __('Notify us') }}</a>
+                @if(! empty($trailerLink))
+                    <a class="btn btn-primary btn-sm" href="{{ $trailerLink }}">▶ {{ __('Watch the trailer') }}</a>
+                @else
+                    <a class="btn btn-primary btn-sm" href="{{ route('contact', ['type' => 'report']) }}">{{ __('Notify us') }}</a>
+                @endif
             </div>
         </div>
     @endif

@@ -98,6 +98,11 @@ class Movie extends Model
         return VideoSource::from($this->video_url);
     }
 
+    public function trailer(): ?VideoSource
+    {
+        return VideoSource::from($this->trailer_url);
+    }
+
     public function castList(): array
     {
         return array_values(array_filter(array_map('trim', explode(',', (string) $this->cast))));
