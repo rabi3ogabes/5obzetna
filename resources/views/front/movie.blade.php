@@ -9,7 +9,8 @@
 
     <div class="watch-layout">
         <div class="watch-main">
-            @include('partials.player', ['video' => $video, 'title' => $current ? $movie->title.' - '.$current->label() : $movie->title, 'poster' => $current && $current->thumbnail ? $current->thumbnailUrl() : ($movie->hasArtwork() ? $movie->backdropUrl() : null)])
+            @php($trailer = $current ? null : $movie->trailer())
+            @include('partials.player', ['video' => $video, 'title' => $current ? $movie->title.' - '.$current->label() : $movie->title, 'poster' => $current && $current->thumbnail ? $current->thumbnailUrl() : ($movie->hasArtwork() ? $movie->backdropUrl() : null), 'trailerLink' => $trailer ? '#trailer' : null])
 
             @if($current)
                 <div class="episode-nav">
@@ -17,6 +18,13 @@
                     <a class="btn btn-ghost btn-sm" href="{{ $movie->url() }}">{{ __('All episodes') }}</a>
                     @if($nextEpisode)<a class="btn btn-primary btn-sm" href="{{ $nextEpisode->url() }}" rel="next">{{ __('Next episode') }} ‹</a>@else<span></span>@endif
                 </div>
+            @endif
+
+            @if($trailer)
+                <section class="trailer" id="trailer" aria-labelledby="trailer-title">
+                    <h2 id="trailer-title" class="h3">{{ __('Trailer') }}</h2>
+                    @include('partials.player', ['video' => $trailer, 'title' => __('Trailer').' - '.$movie->title, 'poster' => $movie->hasArtwork() ? $movie->backdropUrl() : null, 'playerId' => 'trailer-player'])
+                </section>
             @endif
 
             <section class="details" id="details">

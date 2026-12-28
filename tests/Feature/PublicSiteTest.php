@@ -54,6 +54,19 @@ class PublicSiteTest extends TestCase
         $this->get($movie->url().'/episode-2')->assertOk()->assertSee('TVEpisode');
     }
 
+    public function test_movie_page_shows_the_trailer(): void
+    {
+        $movie = $this->movie(['type' => 'movie', 'trailer_url' => 'https://www.youtube.com/watch?v=kd16fCaemY8']);
+
+        $this->get($movie->url())->assertOk()
+            ->assertSee('id="trailer"', false)
+            ->assertSee('https://www.youtube-nocookie.com/embed/kd16fCaemY8', false)
+            ->assertSee('href="#trailer"', false);
+
+        $movie->update(['trailer_url' => 'https://evil.example.com/clip']);
+        $this->get($movie->url())->assertOk()->assertDontSee('id="trailer"', false);
+    }
+
     public function test_unpublished_and_unknown_content_returns_404(): void
     {
         $draft = $this->movie(['title' => 'Draft', 'slug' => 'draft', 'is_published' => false]);

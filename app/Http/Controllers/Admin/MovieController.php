@@ -117,7 +117,11 @@ class MovieController extends Controller
             'country' => ['nullable', 'string', 'max:80'],
             'director' => ['nullable', 'string', 'max:250'],
             'cast' => ['nullable', 'string', 'max:1000'],
-            'trailer_url' => ['nullable', 'url:https', 'max:500'],
+            'trailer_url' => ['nullable', 'url:https', 'max:500', function ($attr, $value, $fail) {
+                if (! VideoSource::hostAllowed($value)) {
+                    $fail('This trailer host is not allowed. Use YouTube/Vimeo/Dailymotion, a direct https .mp4 file, or add the host in Settings → Allowed embed hosts.');
+                }
+            }],
             'video_url' => ['nullable', 'url', 'max:1000', function ($attr, $value, $fail) {
                 if (! VideoSource::hostAllowed($value)) {
                     $fail('This video host is not allowed. Use YouTube/Vimeo/Dailymotion, a direct https .mp4/.m3u8 file, or add the host in Settings → Allowed embed hosts.');
